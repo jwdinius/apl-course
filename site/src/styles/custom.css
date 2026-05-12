@@ -1,0 +1,89 @@
+/* Progress checkbox styling */
+.progress-checkbox {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 0.5rem;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.progress-checkbox input[type='checkbox'] {
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: var(--sl-color-accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.progress-done {
+  opacity: 0.6;
+}
+
+.progress-done > strong:first-child,
+.progress-done > b:first-child {
+  text-decoration: line-through;
+}
+
+/* Module progress bar */
+.module-progress {
+  margin: 0 0 1.5rem 0;
+  padding: 0.75rem 1rem;
+  background: var(--sl-color-bg-nav);
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.5rem;
+}
+
+.module-progress-bar {
+  height: 0.5rem;
+  background: var(--sl-color-gray-6);
+  border-radius: 0.25rem;
+  overflow: hidden;
+}
+
+.module-progress-fill {
+  height: 100%;
+  background: var(--sl-color-accent);
+  width: 0%;
+  transition: width 0.3s ease;
+}
+
+.module-progress-label {
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--sl-color-text-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Make pseudocode blocks a bit more legible */
+.expressive-code {
+  font-size: 0.92rem;
+}
+
+/* Slight horizontal breathing room for KaTeX inline */
+.katex {
+  font-size: 1.05em;
+}
+
+/* Acronym tooltips: subtle dotted underline.
+   Hover anywhere on an <abbr> to see its definition. */
+abbr[title] {
+  text-decoration: underline dotted;
+  text-decoration-color: var(--sl-color-gray-4);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+abbr[title]:hover {
+  text-decoration-color: var(--sl-color-accent);
+}
+
+/* Don't double-decorate acronyms inside headings */
+h1 abbr, h2 abbr, h3 abbr, h4 abbr, h5 abbr, h6 abbr {
+  text-decoration: none;
+}
+
+/* Don't decorate inside table cells where it would look noisy */
+table abbr[title] {
+  text-decoration: none;
+  border-bottom: 1px dotted var(--sl-color-gray-4);
+}

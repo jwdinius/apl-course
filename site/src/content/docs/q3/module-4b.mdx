@@ -1,0 +1,210 @@
+---
+title: "Module 4B — Behavior Trees: Synthesis & Planning"
+description: "Backchained BT synthesis; converting nondeterministic policies to BTs."
+---
+
+<div data-module="module-4b">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §12.5 · Colledanchise & Ögren §6–7*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Module 4A established that a Behavior Tree is a reactive controller — a tree of nodes that decides what to do next on each tick. But where does the <abbr title="Behavior Tree">BT</abbr> come from? In production, BTs are usually *hand-authored*. That works for small systems, but it has two problems: hand-authored BTs are easy to get subtly wrong, and they don't update automatically as the mission specification or domain model changes.
+
+This module covers the alternative: **automatically synthesize a <abbr title="Behavior Tree">BT</abbr>** from a goal specification or from a plan. Two distinct synthesis problems:
+
+1. **Backchaining from a goal.** Given a goal condition G and an action library (each action with `(precond, postcond)`), build a <abbr title="Behavior Tree">BT</abbr> that drives the world toward G. The synthesized <abbr title="Behavior Tree">BT</abbr> is essentially a goal-action tree: it tries to satisfy G; if not satisfied, it picks a relevant action; if the action's preconditions aren't met, it recursively synthesizes a <abbr title="Behavior Tree">BT</abbr> to satisfy them.
+2. **Policy → <abbr title="Behavior Tree">BT</abbr> conversion.** Given a policy `π : S → A` from a planner — value iteration (Module 3), AO* nondeterministic search (Module 5), or <abbr title="Hierarchical Task Network">HTN</abbr> decomposition (Module 2) — build a <abbr title="Behavior Tree">BT</abbr> that executes the policy with the right reactivity semantics.
+
+Both produce BTs with correctness guarantees that hand-authored trees lack. The cost is rigidity: synthesized BTs can be large and don't capture engineering intuition the way hand-authored ones do. Most production systems end up using a hybrid: hand-authored *high-level* structure with synthesized *low-level* subtrees.
+
+#### How the methods are organized
+
+```
+BT Synthesis
+├── Goal-directed synthesis (backchaining)
+│   └── Recursively build subtrees to satisfy unsatisfied preconditions
+└── Policy-to-BT conversion
+    ├── Deterministic policy → linear Sequence (or Tree from branching)
+    └── Nondeterministic / stochastic policy → BT with Fallback over outcomes
+```
+
+When to use which:
+- **Backchaining** — when you have a goal and an action library; no planner needed
+- **Policy → <abbr title="Behavior Tree">BT</abbr>** — when you already have a policy from a planner; want to deploy it via your <abbr title="Behavior Tree">BT</abbr> execution engine
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Synthesis | Automatically generating a <abbr title="Behavior Tree">BT</abbr> (rather than authoring by hand) |
+| Backchaining | Building a <abbr title="Behavior Tree">BT</abbr> from the goal backward through actions to the initial state |
+| Reactive policy | A function from states to actions; what a <abbr title="Behavior Tree">BT</abbr> effectively implements |
+| Policy graph | A graph where nodes are states and edges are policy choices — converts directly to a <abbr title="Behavior Tree">BT</abbr> |
+| Loop / cycle | When a policy revisits the same state; requires decorator handling |
+
+#### Math prerequisites
+- All of Module 4A (<abbr title="Behavior Tree">BT</abbr> semantics, tick engine)
+- Module 1's <abbr title="Planning Domain Definition Language">PDDL</abbr>-style action representation (`precond`, `add`, `del`)
+- For policy → <abbr title="Behavior Tree">BT</abbr>: familiarity with policies as functions S → A (Module 3) or AND/OR plans (Module 5 preview)
+
+### 2. Methods
+
+#### Method: Goal-Directed Backchained Synthesis
+
+**What it solves.** Given a goal G and an action library with precondition/postcondition annotations, produces a <abbr title="Behavior Tree">BT</abbr> that drives the world toward G. The synthesized <abbr title="Behavior Tree">BT</abbr> is correct by construction relative to the action library.
+
+**Description.** Recursively build a <abbr title="Behavior Tree">BT</abbr> from the goal. The top-level structure is `Fallback(Condition(G), <plan-to-achieve-G>)` — if G is already true, succeed immediately; otherwise execute a plan. For each action whose postcondition entails G, build a sub-plan: `Sequence(<plan-to-achieve-precond(a)>, Action(a))`. Recurse to build the plan-to-achieve-precond for each unsatisfied precondition. The recursion bottoms out when a precondition is already true in the world state (just a Condition node).
+
+**Pseudocode.**
+```
+function BT-SYNTHESIS(G, D, depth_limit):
+    // G: goal condition (set of atoms); D: action library
+    if depth_limit ≤ 0: return FAILURE-LEAF
+    relevant_actions ← {a ∈ D : postcond(a) ⊇ G}
+    if relevant_actions = ∅:
+        return Condition(G)        // hope it's already true; else BT returns Failure
+    children ← []
+    for each a in relevant_actions:
+        // Build sub-tree: try to ensure precond(a), then execute a
+        precond_subtree ← BT-SYNTHESIS(precond(a), D, depth_limit - 1)
+        children.append(Sequence(precond_subtree, Action(a)))
+    return Fallback(
+             Condition(G),         // if goal already holds, done
+             *children              // else try each relevant action
+           )
+```
+
+**Correctness.** Under the assumption that actions' postconditions are accurate, the synthesized <abbr title="Behavior Tree">BT</abbr> will reach G if any sequence of actions can reach G from the current state. The <abbr title="Behavior Tree">BT</abbr> is *reactive*: at each tick the goal condition is re-evaluated, so if the world changes such that G becomes true (or false), the <abbr title="Behavior Tree">BT</abbr> responds.
+
+**When to use it.**
+- Domain model with `(precond, postcond)` available — you can reuse the <abbr title="Planning Domain Definition Language">PDDL</abbr> domain from Module 1
+- Goal specifications are clean (a set of atoms)
+- You want correctness guarantees against the model
+- You want the <abbr title="Behavior Tree">BT</abbr> to be regenerated automatically when the domain or goal changes
+
+**When NOT to use it.**
+- Synthesized BTs can be large (one branch per relevant action at every level)
+- Domain has many alternative methods → output is hard to read; consider <abbr title="Hierarchical Task Network">HTN</abbr> decomposition (Module 2)
+- Conditional effects or numeric fluents — backchaining gets complicated
+- For low-level execution (e.g. motor control), hand-authoring is simpler
+
+**See also.**
+- Colledanchise & Ögren — *Behavior Trees in Robotics and AI*, §6–§7 — <abbr title="Behavior Tree">BT</abbr> synthesis (in `references/colledanchise_ogren_behavior_trees.pdf`)
+- Colledanchise, Almeida & Ögren (2019) — *Towards blended reactive planning and acting using behavior trees*, ICRA
+- Marzinotto et al. (2014) — *Towards a unified <abbr title="Behavior Tree">BT</abbr> framework*, ICRA — early <abbr title="Behavior Tree">BT</abbr> synthesis
+
+#### Method: Policy → <abbr title="Behavior Tree">BT</abbr> Conversion
+
+**What it solves.** Given a policy `π : S → A` produced by a planner (value iteration, AO* in Module 5, etc.), generate a <abbr title="Behavior Tree">BT</abbr> that *executes* the policy with the right reactivity. Useful for deploying planner output into a <abbr title="Behavior Tree">BT</abbr>-based execution manager.
+
+**Description.** Walk the policy graph from the initial state. At each state, the policy specifies an action; the action has one or more possible successor states (deterministic → one; nondeterministic → many; stochastic → distribution). For each state, emit a node that executes the action then dispatches to the appropriate sub-<abbr title="Behavior Tree">BT</abbr> based on the observed successor state. Loops in the policy graph (revisiting a state) are handled by introducing a `Retry`/`Repeat` decorator that re-enters the subtree.
+
+**Pseudocode.**
+```
+function POLICY-TO-BT(π, s_initial, S_goal):
+    // π: policy graph; S_goal: goal states; γ: transition relation
+    bt_cache ← {}      // memoize: state → BT subtree
+
+    function BUILD(s):
+        if s in bt_cache: return Reference(bt_cache[s])   // reuse for loops
+        if s ∈ S_goal: return Condition("at_goal")        // SUCCESS leaf
+
+        placeholder ← LazyNode()    // for cycle detection
+        bt_cache[s] ← placeholder
+        a ← π(s)
+        outcomes ← {s' : γ(s, a) ⊇ {s'}}     // possible successors
+        if |outcomes| = 1:
+            subtree ← Sequence(Action(a), BUILD(only(outcomes)))
+        else:
+            // Dispatch on observed successor
+            dispatch ← Fallback(*[
+                Sequence(Condition("at " + s'), BUILD(s'))
+                for s' in outcomes
+            ])
+            subtree ← Sequence(Action(a), dispatch)
+        placeholder.resolve(subtree)
+        bt_cache[s] ← subtree
+        return subtree
+
+    return BUILD(s_initial)
+```
+
+**When to use it.**
+- You already have a policy from a planner and want to deploy via your <abbr title="Behavior Tree">BT</abbr> execution engine
+- The policy is small enough to materialize as a tree (|S| × branching ~10^3–10^4)
+- You need the planner's correctness guarantees in production
+
+**When NOT to use it.**
+- Policy is huge — synthesizing the full tree explodes in size
+- Continuous states (e.g. motion planning policies) — emit a parametric leaf instead
+- You'd rather *interpret* the policy at runtime than compile it to a <abbr title="Behavior Tree">BT</abbr>
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §12.5 — Generating Behavior Trees
+- Colledanchise et al. — *<abbr title="Behavior Tree">BT</abbr> synthesis from AND/OR policies*, ICRA 2019
+- Iovino et al. (2022) — *A survey of behavior trees*, RAS — also covers learning BTs
+
+### 3. Applications
+
+#### Easy 1 — Hand-trace backchained synthesis on a 3-action domain
+
+<span data-progress="module-4b-easy-1">Run <abbr title="Behavior Tree">BT</abbr>-SYNTHESIS by hand and draw the result.</span>
+
+**Problem.** Consider a tiny domain with three actions: `pickup(o)` requires `near(o)` and adds `holding(o)`; `move-to(o)` requires nothing and adds `near(o)`; `deliver(o)` requires `holding(o)` and adds `delivered(o)`. Goal G = `delivered(box)`. Run `BT-SYNTHESIS(G, D, depth=4)` by hand and draw the resulting tree.
+
+<details>
+<summary>Outline</summary>
+
+1. Identify relevant actions for G = `delivered(box)`: only `deliver`. Build `Sequence(plan-precond(deliver), Action(deliver))`.
+2. Recurse on `precond(deliver) = holding(box)`. Relevant action: `pickup`.
+3. Recurse on `precond(pickup) = near(box)`. Relevant action: `move-to`.
+4. Recurse on `precond(move-to) = ∅` — base case, Condition(true) i.e. always succeeds.
+5. Compose final tree top-down: `Fallback(Condition(G), Sequence(Fallback(Condition(holding(box)), Sequence(Fallback(Condition(near(box)), Sequence(Condition(true), Action(move-to))), Action(pickup))), Action(deliver)))`.
+6. Draw the tree; note the depth (4 levels).
+7. Discuss: every goal-action pattern has a `Fallback(Condition(goal), ...)` wrapper, which makes the <abbr title="Behavior Tree">BT</abbr> reactive.
+
+</details>
+
+#### Intermediate 1 — Implement <abbr title="Behavior Tree">BT</abbr> synthesis for a 4-action domain; verify equivalence
+
+<span data-progress="module-4b-intermediate-1">Build the synthesis algorithm and compare to a hand-authored <abbr title="Behavior Tree">BT</abbr>.</span>
+
+**Problem.** Implement <abbr title="Behavior Tree">BT</abbr>-SYNTHESIS in Python using your tick engine from Module 4A. Apply it to a 4-action delivery domain. Compare the synthesized <abbr title="Behavior Tree">BT</abbr>'s behavior to a hand-authored equivalent <abbr title="Behavior Tree">BT</abbr> across 20 randomly generated initial states; both should produce the same final state. Measure synthesized tree depth and node count.
+
+<details>
+<summary>Outline</summary>
+
+1. Encode the 4-action domain as Python objects: each action has `name`, `precond` (set of atoms), `add`, `del`.
+2. Implement <abbr title="Behavior Tree">BT</abbr>-SYNTHESIS recursively per the pseudocode; use depth_limit ≤ 6 to avoid infinite recursion.
+3. Hand-author the equivalent <abbr title="Behavior Tree">BT</abbr> in your tick engine syntax.
+4. Generate 20 random initial states (random atom subsets); for each, simulate both BTs to termination; record final state.
+5. Verify the final states match in all 20 cases.
+6. Measure: synthesized tree node count, depth; compare to hand-authored.
+7. Discuss: synthesized trees are usually larger; hand-authored ones encode design intent.
+
+</details>
+
+#### Hard 1 — Convert a nondeterministic policy to a <abbr title="Behavior Tree">BT</abbr>
+
+<span data-progress="module-4b-hard-1">Use POLICY-TO-<abbr title="Behavior Tree">BT</abbr> on output from a future Module 5 AND/OR planner.</span>
+
+**Problem.** Take a policy output from your future Q3-capstone nondeterministic planner (an AND/OR graph mapping each state to an action). Implement POLICY-TO-<abbr title="Behavior Tree">BT</abbr>; convert the policy to a <abbr title="Behavior Tree">BT</abbr>; execute the <abbr title="Behavior Tree">BT</abbr> in your tick engine on a simulator that reproduces the nondeterminism. Verify mission completion across 50 trials. Compare <abbr title="Behavior Tree">BT</abbr> size to the original policy size (state count).
+
+<details>
+<summary>Outline</summary>
+
+1. Use a small nondeterministic blocks-world domain (or your Q3 logistics-with-route-blocks domain).
+2. Author the policy as a Python dict: `{ state: (action, [possible_successor_states]) }`.
+3. Implement POLICY-TO-<abbr title="Behavior Tree">BT</abbr> with cycle handling: maintain a cache; if a state is revisited during synthesis, emit a reference rather than recursing infinitely.
+4. Build the synthesized <abbr title="Behavior Tree">BT</abbr>; render it (graphviz) for inspection.
+5. Implement a simulator that randomly picks among nondeterministic successors at execution time.
+6. Run the <abbr title="Behavior Tree">BT</abbr> in the simulator on 50 random initial states; record mission completion rate.
+7. Compare metrics: |states| in policy vs. |nodes| in <abbr title="Behavior Tree">BT</abbr>; identify states where the <abbr title="Behavior Tree">BT</abbr> loops (Retry decorator engaged).
+8. Discuss when policy → <abbr title="Behavior Tree">BT</abbr> is worth the conversion vs. interpreting the policy directly.
+
+</details>
+
+</div>

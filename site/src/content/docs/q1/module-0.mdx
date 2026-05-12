@@ -1,0 +1,281 @@
+---
+title: "Module 0 — Course Foundations"
+description: "Actor architecture, environment taxonomy, math prereqs."
+---
+
+<div data-module="module-0">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 1 · <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> Ch 1–2*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Before any specific planning algorithm makes sense, you need a shared vocabulary for talking about *actors*, *environments*, *states*, and *actions* — and a feel for which family of methods applies to which kind of problem. This module is the foundation layer: it doesn't solve a specific operational problem, but it sets up everything the rest of the course builds on.
+
+The aim is to be able to look at a new operational problem (an autonomous resupply drone, a multi-vehicle convoy, a <abbr title="Unmanned Ground Vehicle">UGV</abbr> maintenance schedule) and confidently answer:
+- What kind of environment is this? (observability, determinism, dynamism, discreteness, agent count)
+- What are the relevant states and actions?
+- Which family of methods in this course applies?
+- What can I model precisely, and what should be approximated?
+
+#### How the methods are organized
+
+This module is foundations rather than methods. The "methods" section here covers the formal machinery used by every later module:
+
+```
+Foundations
+├── Actor model & architecture (acting, planning, learning loop)
+├── Environment taxonomy (the AIMA dimensions)
+├── State-transition systems Σ = ⟨S, A, E, γ⟩
+├── Foundational logic (atoms, predicates, fluents, ground actions, plans)
+└── Graph search (BFS, DFS, complexity primitives)
+```
+
+#### Nomenclature
+
+| Term | Symbol | Meaning |
+|---|---|---|
+| State | `s` | Configuration of the world at a point in time |
+| Action | `a` | Operator the actor can apply |
+| Plan | `π` | A sequence (or partial order) of actions |
+| Policy | `π` (overloaded) | A function from states to actions (used in MDPs/<abbr title="Reinforcement Learning">RL</abbr>) |
+| Goal | `G` | Atoms or states the actor is trying to reach |
+| Horizon | `H` | Number of steps the actor plans ahead |
+| Reward | `r` | Scalar feedback used in <abbr title="Reinforcement Learning">RL</abbr> / MDPs |
+| Transition | `γ(s, a)` | The successor state(s) of applying `a` in `s` |
+| Atom | (none) | A predicate applied to ground arguments — the unit of state |
+| Predicate | `p(?x, ?y, …)` | A relation symbol with parameters |
+| Fluent | (none) | An atom whose truth value can change over time |
+
+These terms are *also* in the [Glossary](/glossary/) with longer explanations.
+
+#### Math prerequisites
+- Set operations (∪, ∩, \\, ⊆); cartesian products; relations and functions
+- Directed graphs, paths, reachability, strongly connected components
+- Big-O complexity; the complexity classes P, <abbr title="Nondeterministic Polynomial-time (complexity class)">NP</abbr>, <abbr title="Polynomial Space (complexity class)">PSPACE</abbr>, <abbr title="Exponential Time (complexity class)">EXPTIME</abbr>
+- Conditional probability and expectation (for Module 3 onward)
+
+#### Motivating defense examples
+- Route planning for an armored convoy — what are the actions, states, environment dimensions?
+- <abbr title="Unmanned Aerial Vehicle">UAV</abbr> mission sequencing — task ordering with timing windows; what's deterministic vs. stochastic?
+- Logistics resupply — multi-vehicle, multi-cargo problem
+- Autonomous <abbr title="Intelligence, Surveillance, and Reconnaissance">ISR</abbr> tasking — deciding *what* to observe next
+
+### 2. Methods
+
+#### Method: Foundational logic — atoms, predicates, fluents, ground actions
+
+**What it solves.** Provides the formal vocabulary every subsequent module uses. Without precise definitions of *atom*, *predicate*, *fluent*, and *ground*, you can't read <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> or <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> precisely.
+
+**Description.** A **predicate** is a relation symbol with a fixed arity — e.g. `at(?x, ?l)` is a binary predicate. Substituting constants for the parameters produces an **atom** — e.g. `at(truck, depot)`. A **state** is the set of atoms that hold at a moment in time, under the **closed-world assumption** (any atom not in the state is false). A **fluent** is an atom whose truth value can change over time (declared in <abbr title="Planning Domain Definition Language">PDDL</abbr> `:predicates`); a *static* atom (like `road(A, B)` in a fixed map) never changes. To **ground** an action schema is to substitute concrete constants for its parameters; a **ground action** has no free variables. The set of ground actions of a schema can be huge — for a schema with three parameters over types of size 10, 50, and 100, there are 50,000 ground actions, and modern planners use *lifted* representations to avoid materializing them all.
+
+**Pseudocode — applicability and progression on atoms.**
+```
+function APPLICABLE(s, a):
+    // s: set of atoms; a: ground action ⟨precond, add, del⟩
+    return precond(a) ⊆ s     // closed-world: missing atoms are false
+
+function PROGRESS(s, a):
+    require APPLICABLE(s, a)
+    return (s \ del(a)) ∪ add(a)
+```
+
+**When to use it.**
+- Always — these are the primitives used throughout Modules 1–9
+- Whenever you read a <abbr title="Planning Domain Definition Language">PDDL</abbr> file, <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> chapter, or <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> algorithm
+
+**When NOT to use it.**
+- Continuous-state problems (Module 8 motion planning) use real-valued configurations rather than atoms
+- Probabilistic settings (Module 3) extend the model to distributions over states
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §2.2–§2.3 — state-transition systems and state-variable representations
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §11.1 — definition of classical planning
+- Genesereth & Nilsson (1987) — *Logical Foundations of AI*, foundational text
+
+#### Method: State-transition systems Σ = ⟨S, A, E, γ⟩
+
+**What it solves.** Provides a single mathematical object that captures any of the planning models in this course at the right level of generality.
+
+**Description.** A state-transition system is a tuple `Σ = ⟨S, A, E, γ⟩` where:
+- `S` is the set of states
+- `A` is the set of actions the actor can perform
+- `E` is the set of exogenous events (used in Modules 4–6; empty for classical planning)
+- `γ : S × (A ∪ E) → 2^S` is the transition function — single-valued in deterministic settings, multi-valued in nondeterministic settings, replaced by `P(s' | s, a)` in probabilistic settings (MDPs)
+
+The whole course is variations on this object: pick which of `E`, the structure of `γ`, the observability of `S`, etc. you assume. Module 1 uses deterministic `γ`. Module 3 uses probabilistic `γ`. Module 5 uses nondeterministic `γ`. Module 7 adds time. Module 8 makes `S` continuous.
+
+**Pseudocode — generic forward enumeration.**
+```
+function ENUMERATE-REACHABLE(Σ, s0):
+    open    ← {s0}
+    visited ← {}
+    while open ≠ ∅:
+        s ← REMOVE(open)
+        if s ∈ visited: continue
+        visited ← visited ∪ {s}
+        for each a ∈ A applicable in s:
+            for each s' ∈ γ(s, a):       // multi-valued allows nondet
+                if s' ∉ visited: open ← open ∪ {s'}
+    return visited
+```
+
+**When to use it.**
+- As a mental model when reading any later module
+- When sizing a problem — count |S|, |A|, |successors| to decide which family of methods applies
+
+**When NOT to use it.**
+- Don't try to materialize `S` explicitly for any non-toy problem — |S| is typically exponential. Modern planners reason about `S` symbolically (via <abbr title="Planning Domain Definition Language">PDDL</abbr>) or sample from it (Modules 3, 8).
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §2.2 — state-transition systems
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §3.1 — problem-solving agents
+- LaValle (2006) §2 — discrete planning state spaces (in `references/lavalle_planning_algorithms.pdf`)
+
+#### Method: Environment taxonomy (<abbr title="Performance, Environment, Actuators, Sensors (AIMA agent-design framework)">PEAS</abbr> + the <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> dimensions)
+
+**What it solves.** Gives you a checklist for sizing up any new operational problem to decide which family of methods applies before you write a line of code.
+
+**Description.** Russell & Norvig classify task environments along six independent dimensions:
+- **Observability** — fully observable (state known exactly) vs. partially observable (only sensor reports). Drives the choice between Modules 1/3 and <abbr title="Partially Observable Markov Decision Process">POMDP</abbr> material in Module 3.
+- **Determinism** — deterministic vs. stochastic vs. nondeterministic. Drives Modules 1 vs. 3 vs. 5.
+- **Episodicity** — episodic (each decision is independent) vs. sequential (decisions accumulate). Almost all defense planning is sequential.
+- **Dynamism** — static (environment changes only when the actor acts) vs. dynamic (events can occur without the actor). Drives whether you need exogenous events in `Σ`.
+- **Discreteness** — discrete states/actions vs. continuous. Drives Modules 1–7 vs. Module 8.
+- **Agent count** — single-agent vs. multi-agent (cooperative or adversarial). Multi-agent is touched on in Module 5 (nondeterminism as adversary) and Module 8 (<abbr title="Task and Motion Planning">TAMP</abbr> with humans).
+
+The <abbr title="Performance, Environment, Actuators, Sensors (AIMA agent-design framework)">PEAS</abbr> framework (**P**erformance measure, **E**nvironment, **A**ctuators, **S**ensors) is a complementary one-page sketch you write at the start of any new project to make the assumptions explicit.
+
+**Pseudocode — none (this is a diagnostic, not an algorithm).**
+
+**When to use it.**
+- First thing you do when scoping a new planning problem
+- Whenever you suspect you're using the wrong family of methods
+- Useful for team alignment — forces everyone to agree on assumptions before coding
+
+**When NOT to use it.**
+- Once the problem is well-understood, the taxonomy is a one-time exercise; don't keep relitigating it.
+
+**See also.**
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §2.3 — Task environments and their properties
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §1.1 — actor architecture and the deliberation/execution split
+
+#### Method: Graph search primitives (<abbr title="Breadth-First Search">BFS</abbr>, <abbr title="Depth-First Search">DFS</abbr>, Dijkstra)
+
+**What it solves.** Provides the search-tree machinery every later planner uses (forward A*, AO*, <abbr title="Monte Carlo Tree Search">MCTS</abbr>, <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>). Mastering <abbr title="Breadth-First Search">BFS</abbr> and <abbr title="Depth-First Search">DFS</abbr> at this level makes the rest of the course click faster.
+
+**Description.** Search a graph by maintaining a *frontier* of unexpanded nodes and an *explored* set. Variants differ only in how the frontier is ordered: FIFO queue (<abbr title="Breadth-First Search">BFS</abbr>), LIFO stack (<abbr title="Depth-First Search">DFS</abbr>), priority queue by g (Dijkstra), priority queue by f = g + h (A*, Module 1). Critical concepts: graph search vs. tree search (graph search uses an explored set to avoid revisits), completeness (will it find a solution if one exists?), optimality (will it find the *best* solution?), time/space complexity.
+
+**Pseudocode — generic graph search.**
+```
+function GRAPH-SEARCH(problem, frontier_strategy):
+    frontier ← initialize-frontier(INITIAL-STATE(problem))
+    explored ← {}
+    while frontier ≠ ∅:
+        node ← POP(frontier)         // strategy: FIFO, LIFO, min-priority…
+        if GOAL-TEST(node.state): return SOLUTION(node)
+        if node.state ∈ explored: continue
+        explored ← explored ∪ {node.state}
+        for each action a in ACTIONS(node.state):
+            child ← CHILD-NODE(node, a)
+            if child.state ∉ explored: PUSH(frontier, child)
+    return FAILURE
+```
+
+**When to use it.**
+- Any problem expressible as a discrete state-transition system with countable successors
+- Foundational reference for Module 1 (forward/backward search), Module 5 (AND/OR), Module 8 (<abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>/<abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr>)
+
+**When NOT to use it.**
+- State space too large to enumerate even partially (use heuristics or sampling)
+- Continuous state — use sampling-based planning (Module 8)
+- Stochastic transitions — use value iteration / <abbr title="Reinforcement Learning">RL</abbr> (Module 3)
+
+**See also.**
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §3 — search; §3.4 — uninformed search
+- Cormen, Leiserson, Rivest & Stein — *Introduction to Algorithms*, Ch. 22 — graph algorithms reference
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Appendix A — graphs and search summary
+
+### 3. Applications
+
+#### Easy 1 — Classify a <abbr title="Unmanned Aerial Vehicle">UAV</abbr> reconnaissance mission
+
+<span data-progress="module-0-easy-1">Apply the <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> environment taxonomy to a real operational problem.</span>
+
+**Problem.** Consider a small fixed-wing <abbr title="Unmanned Aerial Vehicle">UAV</abbr> tasked with imaging three pre-designated points of interest over a 4-hour mission window, returning to base before fuel exhaustion. The <abbr title="Unmanned Aerial Vehicle">UAV</abbr> has a camera, a <abbr title="Global Positioning System">GPS</abbr>, and a fuel sensor; it can fly at one of three altitudes; weather (wind, clouds) is unpredictable. Classify this task environment along all six <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> dimensions (observability, determinism, episodicity, dynamism, discreteness, agent count) and justify each call in 1–2 sentences. Then write a one-paragraph <abbr title="Performance, Environment, Actuators, Sensors (AIMA agent-design framework)">PEAS</abbr> sketch.
+
+<details>
+<summary>Outline</summary>
+
+1. Observability — is the full state knowable? Consider what the <abbr title="Unmanned Aerial Vehicle">UAV</abbr> cannot see directly (battery degradation, <abbr title="Global Positioning System">GPS</abbr> denial, threats). Conclude *partially observable*.
+2. Determinism — would the same action in the same state always yield the same successor? Wind perturbs flight; weather changes mission feasibility. Conclude *stochastic*.
+3. Episodicity — does today's decision depend on yesterday's? Across a single mission, decisions accumulate. Conclude *sequential*.
+4. Dynamism — does the environment change while the <abbr title="Unmanned Aerial Vehicle">UAV</abbr> deliberates? Yes (wind, clouds, possibly threats). Conclude *dynamic*.
+5. Discreteness — are states/actions discrete? Position is continuous; altitude is discrete (3 levels); task scheduling is discrete. Conclude *mixed* (hybrid).
+6. Agent count — single <abbr title="Unmanned Aerial Vehicle">UAV</abbr> here, so *single-agent*. Note if it were a multi-<abbr title="Unmanned Aerial Vehicle">UAV</abbr> mission this would change.
+7. Write <abbr title="Performance, Environment, Actuators, Sensors (AIMA agent-design framework)">PEAS</abbr>: Performance (POI coverage, fuel margin, time), Environment (airspace + weather + POIs), Actuators (control surfaces, camera trigger), Sensors (camera, <abbr title="Global Positioning System">GPS</abbr>, fuel gauge).
+8. Conclude with which course modules this implies you'd use: Module 3 (<abbr title="Partially Observable Markov Decision Process">POMDP</abbr> for observability/stochasticity), Module 7 (temporal), Module 8 (motion).
+
+</details>
+
+#### Easy 2 — State-space graph for 2-location 2-package delivery
+
+<span data-progress="module-0-easy-2">Draw a full reachable-state graph by hand.</span>
+
+**Problem.** A truck and two packages exist among two locations A and B. The truck can `drive(A,B)`, `drive(B,A)`, `load(p, loc)`, `unload(p, loc)`. Each package is either at A, at B, or in the truck. The truck starts at A with both packages at A; goal is both packages at B. Enumerate all reachable states from the initial state. Draw the state-transition graph (nodes = states, edges = actions); count reachable states; identify the shortest plan to the goal.
+
+<details>
+<summary>Outline</summary>
+
+1. Identify the state variables: truck location (2), package 1 location (3 = A, B, in-truck), package 2 location (3). Naive state space size = 2 × 3 × 3 = 18 but not all are reachable.
+2. Start from s0 = `(truck=A, p1=A, p2=A)`. Apply each applicable action; record successors. Repeat until no new states appear.
+3. As you go, list each state with a short label (e.g. s0…s_n). The reachable subgraph will be smaller than 18.
+4. Edges: label each with the action name. Distinguish forward edges from reverse where they exist (drive is reversible; load/unload are not in this domain unless paired).
+5. Identify the goal state `(truck=?, p1=B, p2=B)` and find the shortest action-path from s0 to it via <abbr title="Breadth-First Search">BFS</abbr>.
+6. Report: |reachable states|, |edges|, shortest plan length, and a quick complexity intuition: how does |reachable| scale as you add more packages or locations? (Polynomial in packages × locations, but the reachable graph grows fast.)
+
+</details>
+
+#### Intermediate 1 — Formalize convoy route planning as Σ = ⟨S, A, E, γ⟩
+
+<span data-progress="module-0-intermediate-1">Implement state enumeration and measure growth.</span>
+
+**Problem.** A convoy must visit a sequence of waypoints `W₁, …, W_k` on a road network of `n` locations connected by roads. Each road segment is either `clear` or `blocked`. The convoy can `move(from, to)` if the road is clear. Formalize the problem as Σ = ⟨S, A, E, γ⟩: define `S`, `A`, write `γ` precisely, and decide whether you need exogenous events `E`. Implement a Python state enumerator that builds the full reachable state graph from an initial state. Run it for n ∈ \{3, 4, 5, 6, 7, 8\} on randomly generated road networks; plot |reachable| as a function of n; estimate the scaling exponent.
+
+<details>
+<summary>Outline</summary>
+
+1. Choose a state representation. Minimal: convoy location + which waypoints have been visited so far. State variables: location (n), visited-set (2^k). |S| ≤ n × 2^k.
+2. Define `A` as `{move(l1, l2) : (l1, l2) is a road}` — instantiate per network.
+3. Decide on `E`: if road status is static you don't need exogenous events. If status changes you do — start without `E`, add later as an extension.
+4. Implement `γ(s, a)`: enforce road `clear`, update location, mark waypoint visited if location == waypoint.
+5. Write a <abbr title="Breadth-First Search">BFS</abbr> state enumerator that explores from s0 and collects all reachable states.
+6. Generate random connected road networks via random spanning-tree + extra edges. Place `k = ⌊log₂ n⌋` random waypoints.
+7. Run the enumerator for n = 3..8; record |reachable| and wall-clock time.
+8. Plot on log-log axes; fit a slope; estimate the scaling exponent (should be roughly linear in n × 2^k, exponential in the number of waypoints).
+9. Discuss: what happens if you add a `road_status: clear|blocked` fluent? |S| multiplies by 2^(# roads). This motivates symbolic / heuristic methods in Module 1.
+
+</details>
+
+#### Hard 1 — Compare reactive vs. deliberative architecture for an autonomous logistics drone
+
+<span data-progress="module-0-hard-1">Write a short architecture-decision argument applicable to your team.</span>
+
+**Problem.** A small autonomous logistics drone must deliver supplies between forward operating bases. Two candidate architectures: (a) *purely reactive* — sense-act loop with a behavior tree, no planning; (b) *deliberative + reactive safety layer* — a classical planner computes a route, a <abbr title="Behavior Tree">BT</abbr>-based execution layer monitors and aborts if safety conditions fail. Write a 2–3 page architecture decision record (ADR) covering: scenarios where each architecture wins, expected failure modes, replanning latency, verification effort, and a recommendation for an operational tempo of 30-minute missions over a 50 km area. Cite specific course modules that justify your reasoning.
+
+<details>
+<summary>Outline</summary>
+
+1. Frame the decision: list operational requirements (latency to first action, replanning latency, sensor-failure handling, deterministic vs. uncertain weather, oversight model).
+2. Evaluate (a) reactive — <abbr title="Behavior Tree">BT</abbr> only. Pros: fast, simple to verify, no replanning latency. Cons: no global guarantees, no resource reasoning. Cite Module 4A on <abbr title="Behavior Tree">BT</abbr> semantics and limits.
+3. Evaluate (b) deliberative + reactive — planner computes a route, <abbr title="Behavior Tree">BT</abbr> executes. Pros: optimal routes, can reason about fuel/time; can replan on failures. Cons: planner latency on first request, brittleness if domain model is wrong.
+4. Identify the *failure modes* of each: <abbr title="Behavior Tree">BT</abbr> can't handle unmodeled fuel exhaustion; deliberative can plan an impossible route if the domain is wrong; either can fail on sensor dropout.
+5. For 30-minute missions over 50 km: planner latency of seconds is acceptable; replanning latency of seconds is acceptable; expect 1–2 replans per mission. Conclude *(b)* is appropriate.
+6. Verification: deliberative architectures need both domain-model verification *and* execution-layer verification; reactive needs only execution-layer. Cite Module 4A for <abbr title="Behavior Tree">BT</abbr> verification approach.
+7. Reference forward to: Module 1 (planner choice), Module 3 (probabilistic if weather matters), Module 4A (<abbr title="Behavior Tree">BT</abbr> execution semantics), Module 5 (nondeterministic recovery), Module 8 (motion planning if obstacles).
+8. Write the ADR in a standard template: Context, Decision, Consequences, Alternatives considered.
+
+</details>
+
+</div>

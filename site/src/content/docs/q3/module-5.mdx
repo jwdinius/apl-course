@@ -1,0 +1,324 @@
+---
+title: "Module 5 — Nondeterministic Models"
+description: "Strong/weak/strong-cyclic solutions, AND/OR search, BDD-based planning."
+---
+
+<div data-module="module-5">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 11–13 · <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> §4.3*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Modules 1–4 covered deterministic planning. Module 3 covered probabilistic models — where you know `P(s' | s, a)`. This module covers the third case: actions have multiple possible outcomes, but **you do not know (or cannot assign) probabilities** to them. The actor must plan against *any* possible outcome — sometimes worst-case (adversarial), sometimes just unknown.
+
+Nondeterminism is the right model when:
+- An adversary chooses the outcome (electronic warfare, jamming, enemy maneuver)
+- Outcomes depend on unmeasurable physical processes (will this grasp succeed? you don't have a calibrated probability)
+- You want correctness guarantees rather than expected-value optimization
+- Safety / verification matters more than performance
+
+This module also introduces several alternative *execution-structure* representations that handle nondeterminism naturally: **automata** (finite-state machines over input/output alphabets), **Petri nets** (concurrent token-flow models), and — circling back to your production context — **behavior trees**, which are a special case of AND/OR execution structures.
+
+#### Strong, weak, and strong-cyclic solutions
+
+Given a nondeterministic problem, three solution qualities are possible:
+- **Strong solution** — the policy reaches the goal in finite steps for *every* possible outcome of every action. The strongest guarantee.
+- **Weak solution** — the policy *may* reach the goal under some outcomes (no guarantee). Equivalent to classical planning under the most-likely-outcome assumption.
+- **Strong-cyclic solution** — the policy reaches the goal under a *fairness* assumption: every cycle eventually exits. Common in robotics: a grasp may fail repeatedly, but eventually succeeds.
+
+Choosing among them: strong is best when achievable (safety-critical contexts); strong-cyclic is the practical default in robotics; weak is a fallback when stronger solutions don't exist.
+
+#### How the methods are organized
+
+```
+Nondeterministic planning & execution
+├── Representations
+│   ├── Nondeterministic state-transition systems Σ_nd = ⟨S, A, γ_nd⟩
+│   ├── Automata (finite, Büchi)
+│   ├── Petri nets (concurrency & resources)
+│   └── Behavior trees (Module 4A/4B — reactive execution of AND/OR)
+├── Planning algorithms
+│   ├── AND/OR graph search (AO*) — for strong solutions
+│   ├── Determinization techniques (all-outcomes, most-likely) — reduce to classical
+│   └── Symbolic planning (BDD-based) — scales to large state spaces
+└── Behavior-tree synthesis from policies (Module 4B)
+```
+
+#### Defense framing
+- Adversarial jamming → nondeterministic outcomes for communication actions
+- Manipulation with imperfect grippers → strong-cyclic for retry behaviors
+- Fault-tolerant control of multi-redundant systems → strong solutions required
+- Mission planning where intel is uncertain — nondeterministic if no probabilities available
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Nondeterministic transition | `γ_nd(s, a) ⊆ S` — set of possible next states |
+| Strong / weak / strong-cyclic | Solution-quality classes (see above) |
+| AND node | Plan must succeed for *all* possible outcomes |
+| OR node | Plan needs to succeed for *some* action choice |
+| Determinization | Reducing a nondet problem to one or more deterministic ones |
+| Fairness assumption | Every cyclic path is eventually exited — required for strong-cyclic |
+| Symbolic | State sets represented as Boolean formulas (BDDs) rather than enumerated |
+
+#### Math prerequisites
+- AND/OR trees and DAGs
+- Boolean algebra; binary decision diagrams
+- Finite automata; regular languages (for the automata coverage)
+- Petri nets are foundational; review markings and firing rules if unfamiliar
+
+### 2. Methods
+
+#### Method: AND/OR Graph Search (AO*) — Strong Solutions
+
+**What it solves.** Given a nondeterministic problem, produce a *strong* solution policy — one that reaches the goal under every possible outcome of every action.
+
+**Description.** Search alternates OR-nodes (the planner picks an action) and AND-nodes (every outcome of the chosen action must be handled). At an OR-node, try each action; at an AND-node, recursively solve the sub-problem for each outcome. Backtrack from cycles (no strong solution can revisit a state). The output is a *contingent plan* — really a policy π: S → A — that maps each state to the action the actor should take.
+
+**Pseudocode.**
+```
+function AND-OR-SEARCH(s_initial, goal, γ_nd):
+    return OR-SEARCH(s_initial, goal, path={})
+
+function OR-SEARCH(s, goal, path):
+    if s ⊨ goal: return {}                  // empty policy succeeds
+    if s ∈ path: return FAILURE             // cycle: no strong solution this way
+    for each a ∈ ACTIONS(s):
+        plan ← AND-SEARCH(γ_nd(s, a), goal, path ∪ {s})
+        if plan ≠ FAILURE: return {s: a} ∪ plan
+    return FAILURE
+
+function AND-SEARCH(states, goal, path):
+    plan ← {}
+    for each s' ∈ states:                   // must handle every outcome
+        sub_plan ← OR-SEARCH(s', goal, path)
+        if sub_plan = FAILURE: return FAILURE
+        plan ← plan ∪ sub_plan
+    return plan
+```
+
+**When to use it.**
+- Strong correctness required (safety-critical contexts, fault tolerance)
+- State space is moderate (~10^4–10^5 states); larger needs symbolic methods
+- You have an explicit nondeterministic action model
+
+**When NOT to use it.**
+- No strong solution exists (cycles unavoidable) — switch to strong-cyclic via fairness
+- State space too large — use <abbr title="Binary Decision Diagram">BDD</abbr>-based symbolic planning
+- You actually have probability estimates — use <abbr title="Markov Decision Process">MDP</abbr> methods (Module 3)
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §12.1 — AND/OR Graph Search
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §4.3 — Search with nondeterministic actions
+- Cimatti et al. (2003) — *Weak, strong, and strong cyclic planning via symbolic model checking*, <abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr> 147
+
+#### Method: Determinization Techniques
+
+**What it solves.** Reduces a nondeterministic planning problem to one or more deterministic problems that can be solved with the classical planners from Module 1, then handles failure by replanning.
+
+**Description.** Two common determinization strategies:
+- **All-outcomes determinization** — split each nondeterministic action into multiple deterministic actions, one per possible outcome. Solve the resulting deterministic problem; the plan covers one branch, replan from the actual outcome at execution time.
+- **Most-likely-outcome determinization** — pick the most likely outcome for each action (requires probability estimates, or just pick one). Solve as classical; replan on failure. This is *<abbr title="Fast-Forward planner (Hoffmann &amp; Nebel, 2001)">FF</abbr>-Replan*-style.
+
+Both are heuristics — they don't give strong-solution guarantees but are massively faster than AO*.
+
+**Pseudocode — all-outcomes determinization.**
+```
+function ALL-OUTCOMES-DETERMINIZE(D_nd):
+    D_det ← empty domain
+    for each action a in D_nd:
+        for i, outcome in enumerate(γ_nd(a)):
+            // Create a new deterministic action per outcome
+            a_i ← Action(
+                name = a.name + "_outcome_" + i,
+                precond = a.precond,
+                add = outcome.add,
+                del = outcome.del
+            )
+            D_det.add(a_i)
+    return D_det
+
+function PLAN-AND-REPLAN(s_initial, goal, D_nd):
+    D_det ← ALL-OUTCOMES-DETERMINIZE(D_nd)
+    s ← s_initial
+    while not s ⊨ goal:
+        plan ← CLASSICAL-PLANNER(s, goal, D_det)        // e.g. forward A*
+        if plan = FAILURE: return FAILURE
+        s_next ← EXECUTE(plan[0], s)                     // real outcome may differ
+        s ← s_next
+        // loop: replan from new state
+    return SUCCESS
+```
+
+**When to use it.**
+- Satisficing solutions with replan-on-failure are acceptable
+- AO* is too slow on your domain
+- You have a good classical planner already (e.g., Fast Downward)
+
+**When NOT to use it.**
+- Strong guarantees required — determinization breaks them
+- Action failures are expensive (e.g. firing a weapon) — replanning per failure is wasteful
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §12.2 — Determinization Techniques
+- Yoon, Fern & Givan (2007) — *<abbr title="Fast-Forward planner (Hoffmann &amp; Nebel, 2001)">FF</abbr>-Replan: A baseline for probabilistic planning*, <abbr title="International Conference on Automated Planning and Scheduling">ICAPS</abbr>
+
+#### Method: Symbolic Planning (<abbr title="Binary Decision Diagram">BDD</abbr>-Based)
+
+**What it solves.** Plans in nondeterministic domains with state spaces too large to enumerate explicitly — uses Binary Decision Diagrams to represent state *sets* compactly.
+
+**Description.** Encode state predicates and the transition relation as Boolean formulas; manipulate them as BDDs. The transition relation `T(s, a, s')` is a <abbr title="Binary Decision Diagram">BDD</abbr> over current-state, action, and next-state variables. The reachable set after one step is `T ∧ current ` projected onto the next-state variables. Repeat to compute the full reachable set. For nondeterministic planning, similar techniques compute the set of states from which a strong (or strong-cyclic) policy exists.
+
+**Pseudocode (sketch).**
+```
+function SYMBOLIC-FORWARD(I, G, T):
+    // I, G: BDDs representing initial states and goal states
+    // T: BDD representing transition relation T(s, a, s')
+    reachable ← I
+    while True:
+        new_states ← (∃ s, a . T ∧ reachable)[s'/s]  // image computation
+        new_states ← new_states ∧ ¬reachable
+        if new_states = FALSE: return UNREACHABLE
+        reachable ← reachable ∨ new_states
+        if (reachable ∧ G) ≠ FALSE: break
+    // Extract plan by backward chaining through the BDD
+    return EXTRACT-PLAN(reachable, T, I, G)
+```
+
+**When to use it.**
+- State space too large for explicit search (~10^6+ states)
+- Domain has heavy Boolean structure (lots of binary fluents)
+- You need strong / strong-cyclic guarantees at scale
+
+**When NOT to use it.**
+- <abbr title="Binary Decision Diagram">BDD</abbr> ordering matters enormously; bad ordering gives exponential blow-up
+- Domain has numeric or continuous state — BDDs are propositional
+- Smaller state spaces — explicit AO* is simpler
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §12.3 — Planning via Symbolic Model Checking
+- Cimatti, Pistore, Roveri & Traverso (2003) — *Weak, strong, and strong-cyclic planning via symbolic model checking*, <abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr> 147 — foundational
+- Bryant (1986) — *Graph-based algorithms for Boolean function manipulation*, IEEE Trans. Comp. — origin of BDDs
+- pyeda — Python <abbr title="Binary Decision Diagram">BDD</abbr> library (pyeda.readthedocs.io)
+
+#### Method: Petri Nets for Concurrency & Resources
+
+**What it solves.** Represents concurrent and resource-constrained processes — multi-agent or multi-resource systems where actions consume and produce tokens. Useful for modeling shared-resource conflicts, deadlock analysis, and multi-actor coordination.
+
+**Description.** A Petri net is a bipartite directed graph with *places* (resource holders) and *transitions* (action firings). Places hold *tokens*; transitions fire when input places have enough tokens, consuming them and producing tokens in output places. A *marking* is the token distribution. The set of reachable markings is the state space. Properties of interest: *boundedness* (no place gets unbounded tokens), *liveness* (every transition can always eventually fire), *reachability* (does a target marking exist?).
+
+**Pseudocode — Petri net step semantics.**
+```
+function PETRI-STEP(net, marking):
+    // net: places, transitions, input_arcs, output_arcs
+    // marking: dict from place → token count
+    enabled ← []
+    for each transition t:
+        if all input places have ≥ arc_weight tokens:
+            enabled.append(t)
+    if not enabled: return TERMINAL
+    t ← CHOOSE(enabled)            // nondeterministic choice
+    new_marking ← copy(marking)
+    for each input arc (p, t, w):
+        new_marking[p] -= w
+    for each output arc (t, p, w):
+        new_marking[p] += w
+    return new_marking
+```
+
+**When to use it.**
+- Multi-agent coordination with shared resources (mechanics, tools, comms channels)
+- Modeling concurrent workflows where ordering depends on resource availability
+- Verifying deadlock-freedom and resource-boundedness
+
+**When NOT to use it.**
+- Single-agent sequential planning — overkill
+- Continuous-time dynamics — use timed automata or hybrid systems instead
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §11.4 — Petri Nets
+- Murata (1989) — *Petri nets: Properties, analysis and applications*, Proc. IEEE 77
+- SNAKES Python Petri-net library (snakes.readthedocs.io)
+
+### 3. Applications
+
+#### Easy 1 — AND/OR graph for a nondeterministic pick-and-place
+
+<span data-progress="module-5-easy-1">Draw the AND/OR graph; find the strong solution by inspection.</span>
+
+**Problem.** Consider a 2-step pick-and-place: action `grasp(o)` has nondeterministic outcomes (grasped, slipped) — no probability assigned; action `place(o, l)` has deterministic outcome (placed) if currently holding o, otherwise no-op. Goal: o at location B starting at A. Draw the AND/OR graph. Identify whether a strong solution exists; if not, find a strong-cyclic one.
+
+<details>
+<summary>Outline</summary>
+
+1. List states: `{at(o,A)}`, `{holding(o)}` (grasped from A), `{at(o,A)}` after slipped, `{at(o,B)}` (goal).
+2. Draw an OR-node at the initial state (action choice: grasp or do-nothing).
+3. From `grasp`, draw an AND-node with two outcomes: grasped → holding(o); slipped → still at A.
+4. From holding(o), the OR-node is just `place(o, B)` leading to goal.
+5. From "still at A," we're back where we started — cycle.
+6. No strong solution: the cycle means we may grasp forever without success. But strong-cyclic exists: under fairness, eventually grasp succeeds.
+7. Conclude: strong-cyclic policy is `if holding(o): place else: grasp`.
+
+</details>
+
+#### Easy 2 — Petri net for a 2-resource mutex
+
+<span data-progress="module-5-easy-2">Model concurrent resource use; verify boundedness.</span>
+
+**Problem.** Two workers must share 2 mutexes (e.g., access to a shared tool). Each worker repeatedly: requires a mutex, uses it, releases it. Model as a Petri net with 2 mutex-tokens. Verify boundedness (no place gets > 2 tokens), liveness (each worker can always eventually run), and deadlock-freedom (no marking from which no transition can fire).
+
+<details>
+<summary>Outline</summary>
+
+1. Define places: `mutex_avail` (initially 2 tokens), `worker_idle_i`, `worker_busy_i` for i = 1, 2.
+2. Define transitions: `acquire_i` (input: mutex_avail, worker_idle_i; output: worker_busy_i), `release_i` (input: worker_busy_i; output: mutex_avail, worker_idle_i).
+3. Build the reachability graph: starting marking (2, 1, 0, 1, 0); enumerate all reachable markings.
+4. Check boundedness: max tokens in mutex_avail = 2 (never more). Each worker_busy place has ≤ 1 token.
+5. Check liveness: from every marking, both workers can eventually run.
+6. Check deadlock-freedom: no marking has zero enabled transitions.
+
+</details>
+
+#### Intermediate 1 — Implement AO* in Python
+
+<span data-progress="module-5-intermediate-1">Build AND/OR search; compare strong vs. strong-cyclic on 10 problems.</span>
+
+**Problem.** Implement AO* in Python for a nondeterministic blocks-world domain. Each move action can fail with no specified probability (the block slips, returning to the table). Solve 10 randomly generated 4-block stacking problems with (a) strong and (b) strong-cyclic semantics. Report coverage (problems solved per semantics), plan tree size, and execution time.
+
+<details>
+<summary>Outline</summary>
+
+1. Encode the nondeterministic blocks-world: each move action has two outcomes (success → block moved, failure → block returns to table).
+2. Implement AO* with explicit memoization of state → policy mapping.
+3. For strong semantics: backtrack on cycles (no revisit).
+4. For strong-cyclic semantics: allow cycles; use fairness — accept a policy iff every cycle has a non-failing exit.
+5. Generate 10 random 4-block goal stacks; run both algorithms with a 30-s timeout.
+6. Report coverage (how many problems solved), tree node count, execution time.
+7. Discuss: strong-cyclic should cover all problems; strong covers fewer because some require accepting potential retries.
+
+</details>
+
+#### Hard 1 — <abbr title="Binary Decision Diagram">BDD</abbr>-based symbolic forward planning
+
+<span data-progress="module-5-hard-1">Use BDDs to scale to 20+ Boolean variables.</span>
+
+**Problem.** Implement <abbr title="Binary Decision Diagram">BDD</abbr>-based symbolic forward planning for a 15-Boolean-variable domain (e.g., 5 robots × 3 binary state vars). Compare runtime to explicit AO* search. Plot solve time as the number of variables grows from 10 to 25.
+
+<details>
+<summary>Outline</summary>
+
+1. Install `pyeda` (`pip install pyeda`). Familiarize with the <abbr title="Binary Decision Diagram">BDD</abbr> <abbr title="Application Programming Interface">API</abbr>.
+2. Encode state predicates as Boolean variables.
+3. Encode each action's effect as a Boolean function over (current, next) variable pairs.
+4. Compute the transition relation T as the disjunction over all action effects.
+5. Implement forward image computation: `image(S) = ∃ s, a . T(s, a, s') ∧ S(s)` (substitute s' for s in result).
+6. Iterate until reachable ∧ goal ≠ false or fixpoint.
+7. Benchmark: scale Boolean vars from 10 to 25. Compare to AO* on same problems (when AO* doesn't time out).
+8. Plot solve time on log y-axis; discuss <abbr title="Binary Decision Diagram">BDD</abbr> ordering effects.
+
+</details>
+
+</div>

@@ -1,0 +1,447 @@
+---
+title: "Module 1 — Deterministic Planning"
+description: "STRIPS, PDDL, A*, h+, regression, plan-space planning, action-schema learning."
+---
+
+<div data-module="module-1">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 2–4 · <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> Ch 3, 11*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+You have an actor that can perform a known set of actions in a fully observable, deterministic environment. Given an initial state and a goal, find a sequence of actions that transforms the initial state into a goal state. This is **classical planning** — the most studied corner of automated planning, and the foundation everything else in this course extends.
+
+The model assumes:
+- **Deterministic actions** — applying action `a` to state `s` always yields the same successor `s'`
+- **Full observability** — the actor knows the current state precisely
+- **Static environment** — only the actor changes the world; no exogenous events
+- **Discrete time** — actions are instantaneous; durations come in Module 7
+- **Closed-world** — atoms not in the state are assumed false
+
+When these assumptions hold (or hold approximately enough), classical planning is the right tool. Real defense problems that fit:
+- **Cargo manifest planning** — load N items into K vehicles respecting weight and volume
+- **Equipment maintenance sequencing** — order N maintenance tasks under precedence constraints
+- **Route clearance ordering** — sequence <abbr title="Explosive Ordnance Disposal">EOD</abbr> operations on a road network
+- **Mission-phase ordering** — pick an executable order for <abbr title="Operations Order">OPORD</abbr> phases when each phase has prerequisites
+
+#### How the methods are organized
+
+```
+Classical Planning
+├── Search algorithms (find a plan)
+│   ├── Forward state-space search (progression) — start at s0, search forward
+│   ├── Backward state-space search (regression) — start at goal, search backward
+│   └── Plan-space search — refine partial plans by adding steps, orderings, links
+├── Heuristics (guide the search)
+│   ├── Delete relaxation: h⁺, h_max, h_add, hFF
+│   └── Pattern databases, landmarks, abstractions
+└── Action-model learning (build the domain itself)
+    └── LOCM, ARMS — infer PDDL schemas from observed traces
+```
+
+Each method addresses a different bottleneck:
+- **Forward A***: the workhorse for production planners (Fast Downward, <abbr title="Expressive Numeric Heuristic Search Planner">ENHSP</abbr>). Default choice.
+- **Backward search**: matters when goals are sparse and initial states are large.
+- **Plan-space (<abbr title="Partial-Order Planning">POP</abbr>)**: gives you partial-order plans you can re-order at execution time — essential for concurrent or temporal extensions.
+- **Heuristics**: classical planning is <abbr title="Polynomial Space (complexity class)">PSPACE</abbr>-complete; without a good h, you cannot scale.
+- **Action-model learning**: when the domain is not given (e.g. modeling adversary behavior from observation).
+
+#### Nomenclature
+
+| Term | Symbol | Meaning |
+|---|---|---|
+| State | `s` | Set of ground atoms that hold (closed-world: rest are false) |
+| Action schema | `⟨name, precond, add, del⟩` | Lifted operator with parameters |
+| Ground action | `a` | Schema instantiated with constants |
+| Plan | `π` | Sequence of ground actions |
+| Goal | `G` | Atoms that must hold at the end |
+| Domain | `D` | Types, predicates, action schemas |
+| Problem | `P` | `D` plus initial state s0 and goal G |
+| Heuristic | `h(s)` | Estimate of cost-to-go from s; admissible iff h(s) ≤ h*(s) |
+| Progression | `γ(s, a) = (s \ del(a)) ∪ add(a)` | Apply action forward |
+| Regression | `γ⁻¹(G, a) = (G \ add(a)) ∪ precond(a)` | Pull a goal back through an action |
+
+#### Math prerequisites
+- Set operations (∪, \, ⊆); logical entailment (⊨)
+- Graph search: <abbr title="Breadth-First Search">BFS</abbr>, <abbr title="Depth-First Search">DFS</abbr>, Dijkstra, A*
+- Big-O complexity; the classes P, <abbr title="Nondeterministic Polynomial-time (complexity class)">NP</abbr>, <abbr title="Polynomial Space (complexity class)">PSPACE</abbr>
+- For optimality proofs: monotone non-decreasing functions and the triangle inequality
+
+#### Complexity
+- **PlanSAT** (does *some* plan exist?) is <abbr title="Polynomial Space (complexity class)">PSPACE</abbr>-complete in classical <abbr title="Stanford Research Institute Problem Solver (the original action representation)">STRIPS</abbr>
+- **PlanLEN** (does a plan of length ≤ k exist?) is <abbr title="Nondeterministic Polynomial-time (complexity class)">NP</abbr>-complete when k is given in unary
+- Tractable fragments exist (<abbr title="Stanford Research Institute Problem Solver (the original action representation)">STRIPS</abbr> without negative preconditions, single-resource scheduling) but are rarely the operating regime in defense applications
+
+### 2. Methods
+
+#### Method: Forward State-Space Search (A* with progression)
+
+**What it solves.** Given an initial state s0 and goal G, find a plan whose execution from s0 reaches a state satisfying G.
+
+**Description.** A* search over states. Each node is a state plus the plan that produced it. Expand by applying every action whose preconditions are entailed by the current state; the successor is `(s \ del(a)) ∪ add(a)`. Use a priority queue ordered by `f = g + h`, where g is plan cost so far and h is an estimate of cost-to-go. With an admissible h, A* is optimal; with an inadmissible h, it is satisficing — may not find the optimal plan, but usually finds one fast.
+
+**Pseudocode.**
+```
+function FORWARD-SEARCH(Σ, s0, G, h):
+    if s0 ⊨ G: return []
+    open   ← priority-queue with (h(s0), node(s0, [], 0))
+    closed ← {}
+    while open ≠ ∅:
+        (_, node) ← POP-MIN(open)
+        (s, plan, g) ← node
+        if s ∈ closed: continue
+        closed ← closed ∪ {s}
+        if s ⊨ G: return plan
+        for each a ∈ APPLICABLE(Σ, s):       // precond(a) ⊆ s
+            s' ← (s \ del(a)) ∪ add(a)        // progression
+            if s' ∉ closed:
+                f ← g + cost(a) + h(s')
+                PUSH(open, (f, node(s', plan ++ [a], g + cost(a))))
+    return FAILURE
+```
+
+**A\* optimality (proof sketch).** If h is admissible (h(s) ≤ h*(s) for all s) and consistent (h(s) ≤ c(s, a, s') + h(s')), then f = g + h is monotonically non-decreasing along any path. When A* selects node n for expansion, it has minimum f among open nodes; if n is a goal, no other open node can yield a shorter path, so g(n) = C*. Therefore A* returns an optimal plan.
+
+**When to use it.**
+- Default for satisficing or optimal classical planning
+- A useful heuristic is available (h⁺, <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>, h_max — see next method)
+- State representation is compact enough to enumerate successors quickly
+- Plan length is in the tens to thousands; state space ≲ 10⁹ with a strong h
+
+**When NOT to use it.**
+- Goals are very sparse and the initial state is very rich → use backward search
+- Actions have nondeterministic outcomes → Module 5 (AND/OR search) or Module 3 (MDPs)
+- Plans must be partially ordered for concurrency → plan-space planning, then Module 7
+- State is continuous (configuration space) → Module 8 (sampling-based motion planning)
+- Problem changes online before planning completes → Modules 3, 6 (online replanning, <abbr title="Refinement Acting Engine (APL)">RAE</abbr>)
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §3.1 — Forward State-Space Search
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §3.4–§3.6 — search algorithms, informed search, heuristics
+- Hart, Nilsson & Raphael (1968) — original A*, *IEEE Trans. <abbr title="Systems Science and Cybernetics (IEEE Transactions on)">SSC</abbr>* 4(2)
+- Helmert (2006) — *Fast Downward planner*, *<abbr title="Journal of Artificial Intelligence Research">JAIR</abbr>* 26 — production reference
+- Pearl (1984) — *Heuristics: Intelligent Search Strategies*, foundational textbook
+
+#### Method: Backward State-Space Search (Regression)
+
+**What it solves.** Same problem as forward search, but explored from the goal back toward the initial state. Yields the same plan; differs only in search direction and which heuristics work well.
+
+**Description.** Regression treats a sub-goal `G` (a partial state description) as the search node. For each action `a` *relevant* to G — its add effects intersect G and its delete effects do not subsume any of G — regress: replace G with `(G \ add(a)) ∪ precond(a)`. Search terminates when the regressed sub-goal is entailed by s0.
+
+**Pseudocode.**
+```
+function BACKWARD-SEARCH(Σ, s0, G):
+    if s0 ⊨ G: return []
+    open   ← priority-queue with (h(G), node(G, []))
+    closed ← {}
+    while open ≠ ∅:
+        (_, node) ← POP-MIN(open)
+        (G_curr, plan) ← node
+        if G_curr ∈ closed: continue
+        closed ← closed ∪ {G_curr}
+        for each a ∈ RELEVANT(Σ, G_curr):
+            // relevant: add(a) ∩ G_curr ≠ ∅ and del(a) ∩ G_curr = ∅
+            G_pre ← (G_curr \ add(a)) ∪ precond(a)
+            if s0 ⊨ G_pre: return [a] ++ plan
+            if G_pre ∉ closed:
+                PUSH(open, (h(G_pre), node(G_pre, [a] ++ plan)))
+    return FAILURE
+```
+
+**When to use it.**
+- Goal is small (few atoms required) and initial state has many irrelevant atoms
+- You need to compute a *weakest precondition* for verification
+- You want to explore plans that *terminate* a particular way (e.g. enemy in custody, area cleared)
+
+**When NOT to use it.**
+- Goals are large or have many disjunctive forms
+- Backward branching factor is high (many actions match each sub-goal)
+- Modern lifted heuristics (<abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>) are designed forward; backward heuristics tend to be weaker
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §3.3 — Backward Search
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §11.2 — algorithms for classical planning
+- Bonet & Geffner (2001) — *Planning as heuristic search*, *<abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr>* 129
+
+#### Method: Delete-Relaxation Heuristic h⁺ (and h_max, h_add, <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>)
+
+**What it solves.** Provides an admissible (h_max) or fast satisficing (h_add, <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>) cost-to-go estimate for forward A*. Without this, classical planning at scale is hopeless.
+
+**Description.** Form the *delete-relaxed problem* by ignoring all delete effects of all actions — atoms only ever get added. Solve the relaxed problem (which is polynomial in many cases) to get h⁺. h⁺ itself is admissible but <abbr title="Nondeterministic Polynomial-time (complexity class)">NP</abbr>-hard to compute exactly; in practice three polynomial approximations dominate:
+- **h_max(s)** — cost of reaching the *most expensive* atom in G; admissible, often weak
+- **h_add(s)** — *sum* of atom costs; not admissible but informative
+- **<abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>(s)** — extract a *relaxed plan* from the relaxed problem and count its actions; not admissible but very effective in practice (the <abbr title="Fast-Forward planner (Hoffmann &amp; Nebel, 2001)">FF</abbr> planner family)
+
+**Pseudocode (h_add / h_max via relaxed reachability).**
+```
+function H-RELAXED(s, G, Σ, mode):              // mode ∈ {max, add}
+    h ← map from atom to ∞
+    for each p in s: h[p] ← 0
+    changed ← true
+    while changed:
+        changed ← false
+        for each action a in Σ:
+            if all p in precond(a) have h[p] < ∞:
+                cost_pre ← (max if mode = max else sum) over p in precond(a) of h[p]
+                for each q in add(a):
+                    new_cost ← cost_pre + cost(a)
+                    if new_cost < h[q]:
+                        h[q] ← new_cost
+                        changed ← true
+    if any p in G has h[p] = ∞: return ∞
+    return (max if mode = max else sum) over p in G of h[p]
+```
+
+**<abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> (sketch).** After fixed-point reachability, walk *backward* from the goal atoms; for each one pick a "best supporter" action; mark the supporter's preconditions as new sub-goals; accumulate the chosen actions' costs. The resulting count is <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>.
+
+**When to use it.**
+- Forward A* on any non-trivial classical-planning domain
+- h_max when optimality is required (admissible)
+- <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> when fast satisficing planning is acceptable (most defense use cases)
+
+**When NOT to use it.**
+- Domain has heavy interaction between delete effects (relaxation throws information away)
+- Pure scheduling problems with shared resources — use <abbr title="Linear Programming">LP</abbr>-based heuristics instead
+- Numeric or continuous domains — use specialized numeric heuristics (e.g. <abbr title="Expressive Numeric Heuristic Search Planner">ENHSP</abbr>)
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §3.2 — Heuristic Functions
+- Hoffmann & Nebel (2001) — *<abbr title="Fast-Forward planner (Hoffmann &amp; Nebel, 2001)">FF</abbr> Planning System*, *<abbr title="Journal of Artificial Intelligence Research">JAIR</abbr>* 14 — origin of <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>
+- Bonet & Geffner (2001) — h_max and h_add introduced
+- Helmert & Domshlak (2009) — landmark heuristics, *<abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr>* 173 — for further depth
+
+#### Method: Partial-Order Planning (<abbr title="Partial-Order Planning">POP</abbr>)
+
+**What it solves.** Produces a *partial-order plan* — a set of actions with ordering constraints — rather than a totally ordered sequence. This matters when execution will be concurrent, when re-ordering is cheap, or when the planner needs to delay commitment.
+
+**Description.** A search in *plan space*. Each node is a (possibly incomplete) plan with steps, ordering constraints, causal links (`a₁ →ₚ a₂` means a₁ provides p for a₂'s precondition), and open conditions (preconditions not yet supported). At each step pick an open precondition, choose an existing or new action that achieves it, add a causal link, and resolve any *threats* (an action that could delete p between a₁ and a₂) via *promotion* (force the threatening action before a₁) or *demotion* (force it after a₂).
+
+**Pseudocode.**
+```
+function POP(Σ, s0, G):
+    a₀_start  ← dummy action, no precond, add = s0
+    a₀_finish ← dummy action, precond = G, no effect
+    plan.steps     ← {a₀_start, a₀_finish}
+    plan.links     ← {}
+    plan.orderings ← {a₀_start ≺ a₀_finish}
+    plan.open      ← {(p, a₀_finish) for p in G}
+    while plan.open ≠ ∅:
+        (p, a_need) ← SELECT(plan.open)
+        providers ← {a ∈ plan.steps : p ∈ add(a)} ∪ NEW-INSTANCES-WITH-p-IN-ADD(Σ)
+        if providers = ∅: return FAILURE
+        a_prov ← CHOOSE(providers)              // backtracking choice point
+        if a_prov is new: plan.steps ← plan.steps ∪ {a_prov}
+        plan.links     ← plan.links ∪ {(a_prov, p, a_need)}
+        plan.orderings ← plan.orderings ∪ {a_prov ≺ a_need}
+        plan.open      ← plan.open \ {(p, a_need)}
+        if a_prov is new:
+            plan.open ← plan.open ∪ {(q, a_prov) for q in precond(a_prov)}
+        // Resolve threats to existing causal links
+        for each (a₁, q, a₂) ∈ plan.links, each a_t ∈ plan.steps:
+            if q ∈ del(a_t) and a₁ ≺ a_t ≺ a₂ is consistent with orderings:
+                CHOOSE one of:
+                  promote: add a_t ≺ a₁
+                  demote:  add a₂ ≺ a_t
+                if neither preserves consistency: BACKTRACK
+    return plan
+```
+
+**When to use it.**
+- Plans will be executed concurrently (<abbr title="Partial-Order Planning">POP</abbr> gives the partial order directly)
+- Plan stability matters: small problem changes should perturb the plan minimally
+- You need to combine <abbr title="Partial-Order Planning">POP</abbr> with temporal constraints (Module 7)
+- You need to explain *why* each action is in the plan (causal links provide this)
+
+**When NOT to use it.**
+- Pure satisficing speed contest — forward A* with <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> is faster on most modern benchmarks
+- Domain has dense action interactions (many threats blow up the search)
+- You don't need the partial-order structure
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §3.4 — Plan-Space Planning
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §11.2.4 — partial-order planning
+- McAllester & Rosenblitt (1991) — *Systematic nonlinear planning*, <abbr title="Association for the Advancement of Artificial Intelligence (conference and publisher)">AAAI</abbr> — <abbr title="Partial-Order Planning">POP</abbr> foundations
+- Penberthy & Weld (1992) — *UCPOP* — clean reference implementation
+
+#### Method: Action-Model Learning (<abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr>)
+
+**What it solves.** Given a set of observed action sequences (action names plus object arguments only — no state observations needed), produce a <abbr title="Planning Domain Definition Language">PDDL</abbr> domain that explains them. Useful when a domain is not given — e.g. modeling enemy unit behavior from observed traces, or bootstrapping a planner for a new device.
+
+**Description.** <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> (Learning Object-Centered Models) infers per-object *finite-state machines* from the observation traces. Each object goes through transitions caused by named actions. <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> induces these state machines, minimizes them, and lifts them into <abbr title="Planning Domain Definition Language">PDDL</abbr> action schemas with preconditions and effects expressed over the inferred object states.
+
+**Pseudocode (simplified).**
+```
+function LOCM(traces):                          // traces: action sequences with object args
+    // Step 1: per-object transition graphs
+    fsm ← map from sort to TransitionGraph
+    for each trace τ in traces:
+        for each ground action a(o₁,…,o_k) in τ:
+            for each argument position j:
+                sort_j ← inferred sort of o_j
+                state_before ← current FSM state of o_j
+                state_after  ← new FSM state caused by a in position j
+                fsm[sort_j].add_transition(state_before, (a, j), state_after)
+    // Step 2: minimize each transition graph (Hopcroft equivalence)
+    for each sort: fsm[sort] ← MINIMIZE(fsm[sort])
+    // Step 3: introduce predicates for FSM states; lift constants → variables
+    schemas ← {}
+    for each action name a appearing in traces:
+        precond ← per-arg state predicates that must hold before
+        effects ← per-arg state predicates that change (add/del)
+        schemas[a] ← LIFT(a, precond, effects)
+    return schemas
+```
+
+**When to use it.**
+- Domain is unknown or partially unknown
+- You have access to observation traces (logs, replays, sensor records)
+- You want to model an opponent or a third-party system without authoring a domain by hand
+- Quick bootstrap of a new domain that you'll refine
+
+**When NOT to use it.**
+- Trace data is sparse or non-representative (<abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> cannot infer what it never sees)
+- Action effects are highly conditional or numeric (<abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> is propositional)
+- You need exact, verified models for high-assurance use
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §4.2 — Learning Action Specifications
+- Cresswell, McCluskey & West (2013) — *Acquiring planning domain models using <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr>*, *<abbr title="Knowledge Engineering Review (Cambridge)">KER</abbr>* 28(2)
+- Aineto, Celorrio & Onaindia (2019) — *Learning <abbr title="Stanford Research Institute Problem Solver (the original action representation)">STRIPS</abbr> action models with classical planning*, <abbr title="International Conference on Automated Planning and Scheduling">ICAPS</abbr> — modern alternative
+- Yang, Wu & Jiang (2007) — *<abbr title="Action-Relation Modelling System (action-schema learner)">ARMS</abbr>* — earlier learning approach
+
+### 3. Applications
+
+The exercises ramp from hand-tracing on small instances to integrated implementations. Each has a problem statement and a collapsible outline with steps. Mark each one complete when you have an artifact (file, plot, notebook) that demonstrates the result.
+
+#### Easy 1 — Encode 3-location cargo transport in <abbr title="Planning Domain Definition Language">PDDL</abbr> and trace A*
+
+<span data-progress="module-1-easy-1">Build a small <abbr title="Planning Domain Definition Language">PDDL</abbr> domain and run a tiny instance through A* by hand.</span>
+
+**Problem.** Write a <abbr title="Planning Domain Definition Language">PDDL</abbr> domain `cargo.pddl` for a world with three locations `A`, `B`, `C` connected pairwise by roads. There is one truck, two cargo items, and the truck can `load`, `unload`, and `drive`. Then write a problem file `p01.pddl` where the truck starts at `A`, both cargos are at `A`, and the goal is both cargos at `C`. Trace forward A* on paper using the sum variant of h⁺ (delete relaxation) as the heuristic; record the open and closed sets at each iteration until a goal is reached. Finally, solve the same instance with Fast Downward (`--search "astar(ff())"`) and compare your hand-traced plan to the planner's output.
+
+<details>
+<summary>Outline</summary>
+
+1. Define `:types`: `location`, `vehicle`, `cargo`.
+2. Define `:predicates`: `(at ?x - object ?l - location)`, `(in ?c - cargo ?v - vehicle)`, `(road ?l1 ?l2 - location)`.
+3. Write three `:action` schemas — `drive(v, l1, l2)`, `load(c, v, l)`, `unload(c, v, l)` — being explicit about precond, add, del.
+4. In `p01.pddl` list objects (`A B C - location`, `truck - vehicle`, `c1 c2 - cargo`), write `:init` and `:goal`.
+5. Compute h⁺ for s0 by hand: ignore delete effects; find shortest action chains adding each goal atom; sum the result.
+6. Trace A* expansions: for each popped state, list applicable actions, compute successors, compute h⁺ of each, push onto open.
+7. Install Fast Downward (or use the Docker image); run `fast-downward.py cargo.pddl p01.pddl --search "astar(ff())"`.
+8. Note any divergence — A* with <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> is satisficing on <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>, may not be optimal; compare plan length and explain.
+
+</details>
+
+#### Easy 2 — Regression for weakest precondition
+
+<span data-progress="module-1-easy-2">Use regression by hand to compute the weakest precondition that makes a fixed plan succeed.</span>
+
+**Problem.** Given the cargo domain from Easy 1 and the plan `[drive(truck, A, B), load(c1, truck, B), drive(truck, B, C), unload(c1, truck, C)]`, compute by regression the weakest set of atoms that must hold in the initial state for this plan to (a) be applicable end-to-end and (b) produce the goal `(at c1 C)`. Verify the result by forward-executing the plan from the regressed precondition and confirming the goal is achieved.
+
+<details>
+<summary>Outline</summary>
+
+1. Start with G = `{(at c1 C)}` as the post-condition that must hold after the plan.
+2. Regress through `unload(c1, truck, C)`: G' = `(G \ add(unload)) ∪ precond(unload)` = `{(in c1 truck), (at truck C)}`.
+3. Regress through `drive(truck, B, C)`: G'' = `{(in c1 truck), (at truck B), (road B C)}`.
+4. Regress through `load(c1, truck, B)`: G''' = `{(at c1 B), (at truck B), (road B C)}`. Note `(in c1 truck)` was added by load and `(at c1 B)` is in load's precond.
+5. Regress through `drive(truck, A, B)`: G'''' = `{(at c1 B), (at truck A), (road A B), (road B C)}`. `(at c1 B)` survives because drive does not delete it.
+6. The regressed G'''' is the weakest precondition. Construct an initial state containing exactly G''''; forward-execute the plan; verify `(at c1 C)` holds.
+
+</details>
+
+#### Intermediate 1 — Implement forward A* with <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> in Python
+
+<span data-progress="module-1-intermediate-1">Implement forward state-space search with the <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> heuristic and benchmark it.</span>
+
+**Problem.** Implement forward A* in pure Python (no external planner) over a <abbr title="Planning Domain Definition Language">PDDL</abbr>-like internal representation. Implement <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>: build the relaxed planning graph by alternating fixed-point passes (atom layer, action layer), then extract a relaxed plan greedily and return its action count. Benchmark on randomly generated grid-logistics problems of size 5×5, 10×10, 15×15 (vary cargo count from 2 to 6). For each instance, record nodes expanded, search time, and plan length. Plot nodes-expanded vs. heuristic value at the root on a log y-axis. Report whether the heuristic is admissible empirically (<abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> ≤ true optimal cost on every instance you tested).
+
+<details>
+<summary>Outline</summary>
+
+1. Data structures: state as `frozenset` of atom tuples; action schemas as namedtuples with `precond`, `add`, `del` of atom-tuple sets.
+2. Implement `applicable(state, action)` and `apply(state, action)`. Test on a 3-location instance.
+3. Implement A* with a binary-heap open list; track g, parent, action-from-parent for plan reconstruction. Use a `visited` set keyed on state hash.
+4. Build the relaxed planning graph: atom layer 0 = state's atoms; alternate (action layer = applicable actions ignoring del) and (atom layer = previous atoms ∪ all add effects of action layer). Stop when a layer adds no new atoms or all goal atoms are present.
+5. Extract relaxed plan: walk backward from goal atoms; for each unsupported atom, pick a layer-earliest supporter, add to plan, mark its preconditions as new sub-goals. Return |relaxed plan|.
+6. Generate test instances: write `generate_logistics(grid_size, n_cargo)`. Run the solver on 30 instances per (grid_size, n_cargo) bucket.
+7. Use `time.perf_counter` for timing; collect stats into a <abbr title="Comma-Separated Values">CSV</abbr>.
+8. Use matplotlib for two plots: (a) nodes_expanded vs. <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>(s0) on log y, (b) search_time vs. instance_size.
+9. Compare <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr>(s0) to plan length found; the heuristic is empirically admissible iff <abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> ≤ optimal in every instance — record any violation (<abbr title="FF heuristic — count of actions in the relaxed plan">hFF</abbr> is *not* guaranteed admissible).
+
+</details>
+
+#### Intermediate 2 — Encode an equipment-maintenance scheduling problem in <abbr title="Planning Domain Definition Language">PDDL</abbr>
+
+<span data-progress="module-1-intermediate-2">Translate a realistic maintenance-scheduling problem into <abbr title="Planning Domain Definition Language">PDDL</abbr> and solve it.</span>
+
+**Problem.** Model a maintenance domain for 4 vehicles, each requiring 3 maintenance operations (`inspect`, `repair`, `calibrate`) that must be performed in that order. The depot has 2 mechanic resources; only one operation can use a mechanic at a time. Encode as classical <abbr title="Planning Domain Definition Language">PDDL</abbr> (treat each mechanic as a typed object that is `free` or `busy` via a predicate; serialize by interleaving acquire/release of mechanics). Solve with Fast Downward and report makespan (number of plan steps) and search time. Verify by inspection that the plan respects ordering and resource constraints.
+
+<details>
+<summary>Outline</summary>
+
+1. Define `:types`: `vehicle`, `op`, `mechanic`. Use a predicate `(done ?v - vehicle ?op - op)` to track op completion.
+2. Encode operation order via three schemas `do-inspect`, `do-repair`, `do-calibrate`, each with `(done ?v ?prior-op)` in its precond.
+3. Encode the mechanic resource: predicate `(free ?m)`. Each operation schema requires `(free ?m)`, deletes it, and adds it back at end (model operations as instantaneous; the simplest classical encoding).
+4. Write `:problem` file with 4 vehicles, 2 mechanics, all undone, all mechanics free. Goal: `(done v op)` for every vehicle and op.
+5. Run Fast Downward. Inspect the plan; check no two mechanics are double-booked and each vehicle's operations are correctly ordered.
+6. Vary: 6 vehicles or 1 mechanic; observe how plan length and search time scale.
+
+</details>
+
+#### Hard 1 — Implement partial-order planning (<abbr title="Partial-Order Planning">POP</abbr>) for an <abbr title="Explosive Ordnance Disposal">EOD</abbr> task
+
+<span data-progress="module-1-hard-1">Build a partial-order planner and demonstrate threat resolution on a 5-task <abbr title="Explosive Ordnance Disposal">EOD</abbr> scenario.</span>
+
+**Problem.** Implement a backtracking partial-order planner. Apply it to an <abbr title="Explosive Ordnance Disposal">EOD</abbr> scenario with 5 tasks: `survey-area`, `secure-perimeter`, `disable-device-1`, `disable-device-2`, `dispose`. The planner must produce a partial-order plan that respects preconditions (`secure-perimeter` before any disable; `disable-device-1` and `disable-device-2` independent; `dispose` requires both disables done) and resolves at least two threat conflicts (e.g. an action that temporarily makes the area "unsafe" between secure and disable). Render the resulting plan as a <abbr title="Directed Acyclic Graph">DAG</abbr> (graphviz). Compare the plan structure to what forward A* on the same domain produces.
+
+<details>
+<summary>Outline</summary>
+
+1. Encode the domain as a Python dict of action schemas: each with name, precond, add, del.
+2. Represent a partial plan as `(steps, links, orderings, open_conditions)`. Use frozensets internally for fast equality.
+3. Implement the main <abbr title="Partial-Order Planning">POP</abbr> loop: pick an open `(p, a_need)`, find providers, try each (backtracking on failure), add link/ordering, push new open conditions if a_prov is new.
+4. Implement threat detection: for each causal link `(a₁, p, a₂)` and each step `a_t` with `p ∈ del(a_t)`, check whether `a₁ ≺ a_t ≺ a₂` is consistent. If so, attempt promotion (add `a_t ≺ a₁`) or demotion (add `a₂ ≺ a_t`); if both fail, backtrack.
+5. Use a transitive-closure check over the orderings <abbr title="Directed Acyclic Graph">DAG</abbr> to test consistency.
+6. Construct two scenarios where threats arise: e.g., introduce a `cordon-loosen` action that deletes `secure-area`, threatening the link from `secure-perimeter` to `disable-device-1`.
+7. Visualize: emit a <abbr title="Graphviz DOT graph description language">DOT</abbr> file from `(steps, orderings, links)`; render with graphviz.
+8. Run forward A* on the same domain (reuse your Intermediate 1 planner); show A* returns a totally ordered plan that is one linearization of the <abbr title="Partial-Order Planning">POP</abbr> output.
+
+</details>
+
+#### Hard 2 — Simplified <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> for action-model learning
+
+<span data-progress="module-1-hard-2">Implement a stripped-down <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> and recover schemas from observed traces.</span>
+
+**Problem.** Implement a simplified <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> that takes a set of observation traces (each a list of `action(arg1, arg2, …)` strings, with no state observations) and produces inferred <abbr title="Planning Domain Definition Language">PDDL</abbr> action schemas. Apply it to 20 traces from your cargo-transport domain; recover schemas; evaluate by replanning held-out problems with the recovered schemas and comparing solve rate and plan length to the ground-truth domain. Discuss the schemas <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> gets wrong and why.
+
+<details>
+<summary>Outline</summary>
+
+1. Generate ground-truth traces: take your cargo <abbr title="Planning Domain Definition Language">PDDL</abbr> plus Fast Downward; solve 20 randomized instances; extract action sequences only (drop state info).
+2. Step 1 of <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr>: infer object sorts. Group constants that appear in the same argument position of the same action; assume each group is a sort.
+3. Step 2: build per-sort transition graphs. For each object, walk its trace; each time it appears in an action argument, that's a transition labeled `(action_name, position)`.
+4. Step 3: minimize each transition graph (Hopcroft equivalence partitioning). Each remaining state becomes a *state predicate* parameterized by the sort.
+5. Step 4: lift schemas. For each action, write precond as the per-arg "before" state predicates and effects as transitions to "after" predicates.
+6. Output the inferred schemas as a <abbr title="Planning Domain Definition Language">PDDL</abbr> file. Diff against the ground-truth domain.
+7. Evaluation: hold out 5 instances unseen during learning. Solve each with the inferred schemas using Fast Downward; record solve rate and plan length. Compare to ground-truth solver runs.
+8. Failure analysis: list every schema where <abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> produced a wrong precondition or effect; explain why (typically: insufficient state diversity in traces, or hidden conditional effects).
+
+</details>
+
+**Q1 Capstone:** Build a logistics task planner for a supply-depot-to-<abbr title="Forward Operating Base">FOB</abbr> scenario:
+- <abbr title="Planning Domain Definition Language">PDDL</abbr> domain: vehicles, fuel, cargo, waypoints, weather-blocked routes
+- Solver: your A* implementation with h⁺ heuristic
+- Evaluation: plan length, nodes expanded, and plan validity across 10 scenarios
+- Extension: add a simple online replanner that fixes plans when a route becomes blocked mid-execution
+
+---
+
+## Quarter 2 (Weeks 14–26): Hierarchical Planning + Behavior Trees
+
+**Capstone Q2:** Extend the Q1 planner with an <abbr title="Hierarchical Task Network">HTN</abbr> task decomposition layer, and wire up a <abbr title="Behavior Tree">BT</abbr>-based reactive execution interface that monitors plan steps and triggers replanning on failure.
+
+</div>

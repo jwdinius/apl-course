@@ -1,0 +1,472 @@
+---
+title: "Module 3 — Probabilistic Models & Reinforcement Learning"
+description: "MDPs, POMDPs, value/policy iteration, Q-learning, UCT, DQN, REINFORCE."
+---
+
+<div data-module="module-3">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 8–10 · Sutton & Barto (primary for §10) · <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> Ch 17*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+The deterministic models of Modules 1 and 2 break down whenever:
+- **Sensor noise** means the actor doesn't know the state precisely (partial observability)
+- **Actuator slip** means the same action yields different outcomes on different attempts (stochasticity)
+- **Adversarial perturbation** (jamming, weather, terrain) is best modeled probabilistically
+- **The environment is too complex to model analytically** and you need to *learn* a policy from interaction
+
+This module covers two related but distinct families:
+1. **Probabilistic planning** — when you have a probabilistic model `P(s' | s, a)` of the dynamics. Methods: dynamic programming (value/policy iteration), heuristic search (LAO*, RTDP), Monte Carlo Tree Search.
+2. **Reinforcement learning** — when you do *not* have an analytic model and must learn a policy from experience. Methods: temporal-difference learning (Q-learning, <abbr title="State-Action-Reward-State-Action — on-policy TD control">SARSA</abbr>), policy gradient (REINFORCE, <abbr title="Proximal Policy Optimization">PPO</abbr>), deep <abbr title="Reinforcement Learning">RL</abbr> (<abbr title="Deep Q-Network">DQN</abbr>, actor-critic).
+
+Real defense problems that fit:
+- **<abbr title="Unmanned Aerial Vehicle">UAV</abbr> with sensor dropouts** — partially observable; <abbr title="Partially Observable Markov Decision Process">POMDP</abbr>
+- **Autonomous convoy in contested terrain** — stochastic transitions; <abbr title="Markov Decision Process">MDP</abbr>
+- **Anti-jam frequency hopping** — adversarial spectrum; multi-armed bandit / <abbr title="Reinforcement Learning">RL</abbr>
+- **Threat-tracking radar scheduling** — observe-vs-act tradeoff; <abbr title="Partially Observable Markov Decision Process">POMDP</abbr>
+- **Resource allocation under uncertain demand** — stochastic; <abbr title="Markov Decision Process">MDP</abbr>
+
+#### How the methods are organized
+
+```
+Probabilistic & RL
+├── Model-based (P, R known) — "Probabilistic planning"
+│   ├── Dynamic programming
+│   │   ├── Value Iteration
+│   │   └── Policy Iteration
+│   ├── Heuristic search
+│   │   ├── LAO* — heuristic-guided AND/OR search
+│   │   └── RTDP — sample-based dynamic programming
+│   └── Online — Monte Carlo Tree Search (UCT)
+├── Model-free (P, R unknown) — "Reinforcement Learning"
+│   ├── Value-based
+│   │   ├── Tabular: Q-learning, SARSA
+│   │   └── Function approx: DQN and variants
+│   └── Policy-based
+│       ├── REINFORCE (vanilla policy gradient)
+│       └── Actor-critic: PPO, SAC, A2C
+└── Partial observability
+    └── POMDPs — belief-state MDPs; solved via point-based methods, POMCP
+```
+
+Choosing among them:
+- Model known and |S| ≤ 10^5: **value iteration** or **policy iteration**
+- Model known and |S| large: **RTDP** / **LAO*** (heuristic search) or **<abbr title="Monte Carlo Tree Search">MCTS</abbr>** (online)
+- Model unknown, can interact, |S| small: **tabular Q-learning** / **<abbr title="State-Action-Reward-State-Action — on-policy TD control">SARSA</abbr>**
+- Model unknown, can interact, |S| large or continuous: **<abbr title="Deep Q-Network">DQN</abbr>** / **<abbr title="Proximal Policy Optimization">PPO</abbr>**
+- Partially observable: **<abbr title="Partially Observable Markov Decision Process">POMDP</abbr>** (point-based for small, **<abbr title="Partially Observable Monte Carlo Planning">POMCP</abbr>** for large)
+
+#### Nomenclature
+
+| Term | Symbol | Meaning |
+|---|---|---|
+| <abbr title="Markov Decision Process">MDP</abbr> | `⟨S, A, P, R, γ⟩` | States, actions, transition probabilities, reward function, discount factor |
+| Transition probability | `P(s' \| s, a)` | Prob of landing in s' after a in s |
+| Reward function | `R(s, a, s')` | Immediate reward for transition |
+| Discount factor | `γ` | In [0, 1); how much future reward matters |
+| Value function | `V^π(s)` | Expected return under policy π starting in s |
+| Optimal value | `V*(s) = max_π V^π(s)` | Maximum achievable expected return |
+| Q-function | `Q^π(s, a)` | Expected return after taking a in s then following π |
+| Policy | `π : S → A` (det.) or `π(a \| s)` (stochastic) | Action selection rule |
+| Belief state | `b(s)` | In POMDPs: distribution over states given observation history |
+| Return | `G_t = Σ_{k=0}^∞ γ^k r_{t+k+1}` | Cumulative discounted reward |
+| <abbr title="Temporal Difference (RL update class)">TD</abbr> error | `δ = r + γ V(s') - V(s)` | One-step prediction error |
+
+#### Math prerequisites
+- Probability: joint, conditional, marginal distributions; expected value
+- Linear algebra: eigenvalues for contraction-mapping proofs
+- Calculus: gradients for policy-gradient methods; chain rule for backprop in <abbr title="Deep Q-Network">DQN</abbr>
+- Stochastic processes: Markov chains (for the Markov property)
+- Optimization: stochastic gradient descent (for <abbr title="Deep Q-Network">DQN</abbr>, <abbr title="Proximal Policy Optimization">PPO</abbr>)
+
+### 2. Methods
+
+#### Method: Value Iteration
+
+**What it solves.** Given an <abbr title="Markov Decision Process">MDP</abbr> with known transition probabilities and rewards, compute the optimal value function V* and the optimal policy π*. Foundational dynamic-programming algorithm.
+
+**Description.** Initialize `V(s) = 0` for all states. Repeatedly apply the **Bellman optimality operator**: `V_new(s) = max_a Σ_{s'} P(s'|s,a) [R(s,a,s') + γ V(s')]`. Stop when the maximum change `Δ` falls below a threshold. Extract the policy by taking the action that achieves the max at each state.
+
+**Pseudocode.**
+```
+function VALUE-ITERATION(MDP, ε):
+    V ← {s: 0 for all s ∈ S}
+    repeat:
+        Δ ← 0
+        for each s ∈ S:
+            V_new(s) ← max_a Σ_{s'} P(s'|s, a) [R(s, a, s') + γ V(s')]
+            Δ ← max(Δ, |V_new(s) - V(s)|)
+        V ← V_new
+    until Δ < ε(1 - γ) / (2γ)         // guarantees ε-optimal policy
+    π*(s) ← argmax_a Σ_{s'} P(s'|s, a) [R(s, a, s') + γ V(s')]
+    return π*, V
+```
+
+**Convergence proof (sketch).** The Bellman optimality operator T is a γ-contraction in the L∞ norm: `||TV - TV'||_∞ ≤ γ ||V - V'||_∞`. By the Banach fixed-point theorem, repeated application converges geometrically to a unique fixed point V*. The threshold ε(1 - γ)/(2γ) on Δ guarantees the extracted policy is ε-optimal.
+
+**When to use it.**
+- <abbr title="Markov Decision Process">MDP</abbr> is fully specified (you know P and R)
+- |S| × |A| × |S'| fits in memory (typically up to ~10^7 transitions)
+- You want guaranteed convergence to the optimum
+- Reference benchmark to compare <abbr title="Reinforcement Learning">RL</abbr> methods against
+
+**When NOT to use it.**
+- State space is too large (use sampling methods like <abbr title="Monte Carlo Tree Search">MCTS</abbr> or function approximation)
+- You don't have P and R (use <abbr title="Reinforcement Learning">RL</abbr>)
+- Continuous states/actions (use approximate methods)
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §9.1 — Dynamic Programming Algorithms
+- Sutton & Barto §4.4 — Value Iteration (in `references/sutton_barto_rl_2020.pdf`)
+- Bellman (1957) — *Dynamic Programming* — original reference
+- Puterman (1994) — *Markov Decision Processes* — rigorous treatment
+
+#### Method: Policy Iteration
+
+**What it solves.** Same problem as value iteration, but typically converges in fewer iterations (though each iteration is more expensive). Often preferred when |A| is small.
+
+**Description.** Alternate two phases: **policy evaluation** — given current policy π, compute V^π exactly by solving the linear system `V^π(s) = R(s, π(s)) + γ Σ_{s'} P(s'|s, π(s)) V^π(s')`. **Policy improvement** — set `π_new(s) = argmax_a Σ_{s'} P(s'|s,a) [R(s,a,s') + γ V^π(s')]`. Stop when the policy is stable.
+
+**Pseudocode.**
+```
+function POLICY-ITERATION(MDP):
+    π ← arbitrary policy
+    repeat:
+        // Policy evaluation: solve (I - γ P^π) V^π = R^π
+        V^π ← SOLVE-LINEAR-SYSTEM
+        policy_stable ← true
+        for each s ∈ S:
+            old_a ← π(s)
+            π(s) ← argmax_a Σ_{s'} P(s'|s, a) [R(s, a, s') + γ V^π(s')]
+            if old_a ≠ π(s): policy_stable ← false
+    until policy_stable
+    return π, V^π
+```
+
+**Policy improvement theorem.** If π' is greedy w.r.t. V^π, then V^\{π'\}(s) ≥ V^π(s) for all s. Policy iteration converges in finite iterations because |A|^|S| policies and each step strictly improves (or terminates).
+
+**When to use it.**
+- <abbr title="Markov Decision Process">MDP</abbr> is fully specified
+- |S| is small enough that solving the linear system (O(|S|^3)) is feasible
+- |A| is small (so policy improvement is cheap)
+- You want fewer overall iterations than value iteration
+
+**When NOT to use it.**
+- |S| is large — the linear-system solve becomes the bottleneck
+- Use **modified policy iteration** (a few sweeps of value iteration per policy-evaluation step) as a hybrid
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §9.1
+- Sutton & Barto §4.3 — Policy Iteration
+- Howard (1960) — *Dynamic Programming and Markov Processes* — original
+
+#### Method: Q-Learning (Tabular, Model-Free <abbr title="Reinforcement Learning">RL</abbr>)
+
+**What it solves.** Learn the optimal Q-function (and hence π*) from experience, without knowing P or R. The actor only needs to be able to *act* in the environment and observe rewards.
+
+**Description.** Maintain a table `Q(s, a)`. At each step, choose an action via an ε-greedy policy (exploit best known action with probability 1-ε, explore random with probability ε). Observe the next state and reward. Apply the **Q-learning update**: `Q(s,a) ← Q(s,a) + α [r + γ max_{a'} Q(s', a') - Q(s, a)]`. The bracketed quantity is the **<abbr title="Temporal Difference (RL update class)">TD</abbr> error** — the difference between the new estimate and the old one. Q-learning is *off-policy* because the update uses `max_{a'}` regardless of the action actually taken next.
+
+**Pseudocode.**
+```
+function Q-LEARNING(env, α, γ, ε, episodes):
+    Q ← {(s, a): 0 for all s, a}
+    for episode = 1..episodes:
+        s ← env.reset()
+        while s not terminal:
+            if random() < ε: a ← RANDOM-ACTION()
+            else: a ← argmax_{a'} Q(s, a')
+            s', r, done ← env.step(a)
+            Q(s, a) ← Q(s, a) + α [r + γ max_{a'} Q(s', a') - Q(s, a)]
+            s ← s'
+    return Q
+```
+
+**Convergence.** Q-learning converges to Q* with probability 1 if every (s, a) is visited infinitely often and learning rates satisfy `Σ_t α_t = ∞` and `Σ_t α_t² < ∞` (Robbins-Monro conditions).
+
+**When to use it.**
+- Model is unknown, you can interact with the environment
+- |S| × |A| fits in memory as a Q-table (~10^6 entries)
+- You want a baseline <abbr title="Reinforcement Learning">RL</abbr> algorithm before adding function approximation
+- Episodes are short and abundant
+
+**When NOT to use it.**
+- State/action space is too large for a table — use <abbr title="Deep Q-Network">DQN</abbr>
+- Off-policy bias matters and you need on-policy guarantees — use <abbr title="State-Action-Reward-State-Action — on-policy TD control">SARSA</abbr>
+- Sample efficiency is critical — use model-based <abbr title="Reinforcement Learning">RL</abbr>
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §10.2 — Tabular Value-Based <abbr title="Reinforcement Learning">RL</abbr>
+- Sutton & Barto §6.5 — Q-learning (free book in `references/sutton_barto_rl_2020.pdf`)
+- Watkins & Dayan (1992) — *Q-learning*, Machine Learning 8
+
+#### Method: Monte Carlo Tree Search (<abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>)
+
+**What it solves.** Online decision-making in MDPs (and games) where the state space is too large to enumerate but you can simulate the model. Each decision is computed at action time using a simulation budget.
+
+**Description.** Build a search tree rooted at the current state. Each iteration: (1) **selection** — traverse the tree using <abbr title="Upper Confidence Bound 1 (bandit policy)">UCB1</abbr>, balancing exploitation (high Q) and exploration (low visit count); (2) **expansion** — add a new leaf for an unexplored action; (3) **simulation** — roll out a random (or heuristic) policy to a terminal/depth-limited state; (4) **backpropagation** — update visit counts and value estimates along the traversed path. After the budget, return the action with the highest visit count (or highest Q) at the root.
+
+**Pseudocode.**
+```
+function UCT(root_state, budget, c):
+    root ← Node(state=root_state)
+    for i = 1..budget:
+        leaf ← TREE-POLICY(root, c)
+        reward ← SIMULATE(leaf.state)         // rollout
+        BACKPROPAGATE(leaf, reward)
+    return argmax_a Q(root, a)
+
+function TREE-POLICY(node, c):
+    while node not terminal:
+        if node has unexpanded actions:
+            return EXPAND(node)
+        else:
+            // UCB1: balance exploitation vs. exploration
+            node ← argmax_child [Q(child) / N(child) +
+                                 c * sqrt(ln N(node) / N(child))]
+    return node
+```
+
+**<abbr title="Upper Confidence Bound 1 (bandit policy)">UCB1</abbr> regret bound.** After T iterations at a node, expected regret is `O(√(K · T · ln T))` where K = number of actions. The constant `c` trades exploration vs. exploitation — common default is `√2` for unit-bounded rewards.
+
+**When to use it.**
+- State space too large for value iteration
+- You have a **simulator** (model) you can call repeatedly
+- Decision is computed *online* with a fixed time budget per action (e.g., 200ms)
+- Game-tree search (AlphaGo-style) or planning in MDPs with sparse rewards
+
+**When NOT to use it.**
+- No simulator and only real-world interaction — use <abbr title="Reinforcement Learning">RL</abbr> methods
+- Reward signal is too noisy for rollouts to discriminate good from bad
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §9.5 — Online Probabilistic Approaches
+- Kocsis & Szepesvári (2006) — *Bandit-based Monte-Carlo planning*, ECML — original <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>
+- Browne et al. (2012) — *A survey of <abbr title="Monte Carlo Tree Search">MCTS</abbr> methods*, IEEE Trans. CIAIG
+- Silver et al. (2016) — *Mastering the game of Go with deep neural networks and tree search*, Nature
+
+#### Method: Deep Q-Network (<abbr title="Deep Q-Network">DQN</abbr>)
+
+**What it solves.** Q-learning in problems where the state space is too large for a tabular Q. Replaces the Q-table with a neural network `Q(s, a; θ)`. The pivotal contribution was a stability recipe — replay buffer and target network — that made deep <abbr title="Reinforcement Learning">RL</abbr> with neural Q-functions actually work.
+
+**Description.** Maintain two networks: an *online* network with parameters θ (used to choose actions) and a *target* network with parameters θ_target (used to compute bootstrap targets). Store transitions `(s, a, r, s', done)` in a *replay buffer* D. Each step, sample a mini-batch from D, compute `y = r + γ (1 - done) max_{a'} Q(s', a'; θ_target)`, and update θ via SGD on <abbr title="Mean Squared Error">MSE</abbr> loss against y. Every C steps, copy θ to θ_target.
+
+**Pseudocode.**
+```
+function DQN(env, θ, θ_target, D, α, γ, ε, batch_size, C):
+    for episode = 1..MAX_EPISODES:
+        s ← env.reset()
+        for t = 1..T:
+            a ← ε-greedy(Q(s, ·; θ))
+            s', r, done ← env.step(a)
+            D.store((s, a, r, s', done))
+            s ← s'
+            if |D| ≥ batch_size:
+                batch ← SAMPLE(D, batch_size)
+                y ← r + γ (1 - done) max_{a'} Q(s', a'; θ_target)
+                loss ← MSE(Q(s, a; θ), y)
+                θ ← θ - α ∇_θ loss
+            if global_step mod C = 0: θ_target ← θ
+            if done: break
+```
+
+**Stability tricks (the <abbr title="Deep Q-Network">DQN</abbr> recipe).**
+- **Experience replay** — breaks temporal correlation in updates, gives i.i.d.-like samples
+- **Target network** — bootstraps from a frozen copy of Q, prevents the "moving target" instability
+- **Reward clipping** — `clip(r, -1, 1)` in the original Atari paper; not always needed
+- **Frame stacking** — for partial observability, use last 4 frames as the input state
+
+**When to use it.**
+- Discrete actions, large or continuous state space
+- You can simulate the environment millions of times
+- Sample-efficiency is not the primary concern (Q-learning needs millions of frames)
+
+**When NOT to use it.**
+- Continuous actions — use DDPG, TD3, or SAC
+- Sample-efficiency critical — use model-based <abbr title="Reinforcement Learning">RL</abbr> or actor-critic with <abbr title="Proximal Policy Optimization">PPO</abbr>
+- Stability is paramount — <abbr title="Deep Q-Network">DQN</abbr> is known to diverge; consider Double <abbr title="Deep Q-Network">DQN</abbr> or <abbr title="Proximal Policy Optimization">PPO</abbr>
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §10.5 — Deep Value-Based <abbr title="Reinforcement Learning">RL</abbr>
+- Mnih et al. (2015) — *Human-level control through deep reinforcement learning*, Nature 518 — the <abbr title="Deep Q-Network">DQN</abbr> paper
+- Sutton & Barto §11 — Off-policy methods with approximation
+- Hasselt, Guez & Silver (2016) — *Deep <abbr title="Reinforcement Learning">RL</abbr> with Double Q-learning*, <abbr title="Association for the Advancement of Artificial Intelligence (conference and publisher)">AAAI</abbr>
+
+#### Method: REINFORCE (Policy Gradient)
+
+**What it solves.** Directly optimize a *parameterized policy* π_θ(a | s) by gradient ascent on expected return. Useful when action spaces are continuous or when value-based methods diverge. The starting point for actor-critic methods (<abbr title="Proximal Policy Optimization">PPO</abbr>, A2C).
+
+**Description.** Collect a complete trajectory τ by acting with π_θ. For each timestep t, compute the return `G_t = Σ_{k=t}^T γ^{k-t} r_k`. The policy gradient is `∇J(θ) ≈ E_τ [ Σ_t G_t ∇_θ log π_θ(a_t | s_t) ]`. Update θ via gradient ascent. Intuition: actions taken in trajectories with high return become more probable; actions in low-return trajectories become less probable.
+
+**Pseudocode.**
+```
+function REINFORCE(env, π_θ, α, γ):
+    for episode = 1..MAX_EPISODES:
+        τ ← ROLLOUT(env, π_θ)    // [(s0, a0, r0), ..., (sT, aT, rT)]
+        for t = 0..T:
+            G_t ← Σ_{k=t}^T γ^{k-t} r_k
+            // Gradient ascent step (with optional baseline subtraction for variance)
+            θ ← θ + α G_t ∇_θ log π_θ(a_t | s_t)
+    return π_θ
+```
+
+**Variance reduction.** Vanilla REINFORCE has high variance — the returns G_t can vary wildly across trajectories. Two standard fixes:
+- **Baseline** — subtract `V^π_φ(s_t)` (a learned value function) from G_t before multiplying by the gradient. This is the actor-critic insight.
+- **Generalized Advantage Estimation (GAE)** — λ-weighted mix of n-step returns; trades bias for variance.
+
+**When to use it.**
+- Continuous action spaces (Gaussian policy)
+- Discrete actions with structured output (e.g. natural-language policies)
+- You need a stochastic policy (e.g. for exploration or robustness)
+- Stepping stone to <abbr title="Proximal Policy Optimization">PPO</abbr> / A2C, the modern defaults
+
+**When NOT to use it.**
+- High-variance returns kill learning — use actor-critic with a baseline
+- Single-step decisions — bandit methods are better
+- You have access to a model — model-based methods are more sample-efficient
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §10.6 — Policy-Based <abbr title="Reinforcement Learning">RL</abbr>
+- Sutton & Barto §13 — Policy Gradient Methods
+- Williams (1992) — *Simple statistical gradient-following algorithms for connectionist reinforcement learning*, Machine Learning 8 — the original REINFORCE
+- Schulman et al. (2017) — *Proximal Policy Optimization*, arXiv — modern default
+
+### 3. Applications
+
+#### Easy 1 — Formulate a 3×3 grid-world <abbr title="Markov Decision Process">MDP</abbr>; compute V* by hand
+
+<span data-progress="module-3-easy-1">Hand-execute three sweeps of value iteration on a tiny <abbr title="Markov Decision Process">MDP</abbr>.</span>
+
+**Problem.** Consider a 3×3 grid with two holes (terminal -1 reward) at positions (1,1) and (2,2), and one goal (terminal +1 reward) at (2,0). The actor starts at (0,0). Actions: up, down, left, right. Transitions are stochastic: intended direction with probability 0.8, perpendicular directions each with probability 0.1. Bumping into a wall keeps the actor in place. γ = 0.9. Encode this <abbr title="Markov Decision Process">MDP</abbr>. Compute V* by performing 3 sweeps of value iteration by hand. Show the V table after each sweep. Derive the greedy policy from V_3.
+
+<details>
+<summary>Outline</summary>
+
+1. Number the states 0..8 (row-major). Identify the 3 terminal states (-1 at 4, -1 at 8, +1 at 6 — adjust to your grid).
+2. Build P(s' | s, a) and R(s, a, s') for every (s, a, s'). Note the wall-bump behavior: if intended direction leads off-grid, that probability mass goes back to s.
+3. Initialize V(s) = 0 for all non-terminal s; terminal states have V = their terminal reward.
+4. Perform sweep 1: for each non-terminal s, compute `V_new(s) = max_a Σ_{s'} P(s'|s,a)[R(s,a,s') + γ V(s')]`. Tabulate.
+5. Perform sweeps 2 and 3.
+6. Extract π* by argmax at each non-terminal state.
+7. Note where the policy is already stable after 3 sweeps; note where more sweeps would change it.
+
+</details>
+
+#### Easy 2 — Trace one Q-learning episode by hand on a 4-state chain
+
+<span data-progress="module-3-easy-2">Update a Q-table step by step.</span>
+
+**Problem.** Consider a 4-state chain <abbr title="Markov Decision Process">MDP</abbr>: states 0, 1, 2, 3 (state 3 terminal, reward +1). Actions: `left` (move to s-1, reward 0) and `right` (move to s+1, reward 0 except entering 3 gives +1). Start in state 0. α = 0.5, γ = 0.9, ε = 0.0 (greedy) for this trace. Initialize Q = 0 everywhere. Trace one full episode where the actor goes right, right, right. Show the Q-table after each update.
+
+<details>
+<summary>Outline</summary>
+
+1. Write down the Q-table: 4 states × 2 actions = 8 cells, all 0.
+2. Step 1: s=0, a=right (tie-break arbitrary since Q tied); s'=1, r=0. Update Q(0, right) = 0 + 0.5 * [0 + 0.9 * max(Q(1,·)) - 0] = 0.
+3. Step 2: s=1, a=right; s'=2, r=0. Update Q(1, right) = 0 (since max Q(2,·)=0).
+4. Step 3: s=2, a=right; s'=3 (terminal), r=+1. Update Q(2, right) = 0 + 0.5 * [1 + 0.9 * 0 - 0] = 0.5.
+5. End of episode 1. Tabulate Q after episode.
+6. Note: only Q(2, right) is updated to a non-zero value. In subsequent episodes, the value propagates backward.
+7. Extra: run a second episode and show propagation to Q(1, right), then Q(0, right).
+
+</details>
+
+#### Intermediate 1 — Implement value iteration and policy iteration in NumPy
+
+<span data-progress="module-3-intermediate-1">Build both algorithms from scratch and benchmark.</span>
+
+**Problem.** Implement value iteration and policy iteration in pure NumPy for tabular MDPs (no external library). Benchmark on stochastic grid worlds of sizes 5×5 to 25×25 (10% hole rate). For each size and algorithm, measure (a) iterations to convergence (ε = 10⁻⁴), (b) wall-clock time, (c) max |V_new - V| per iteration. Plot convergence curves on a log y-axis. Confirm both algorithms produce the same optimal policy.
+
+<details>
+<summary>Outline</summary>
+
+1. Build a grid-world <abbr title="Markov Decision Process">MDP</abbr> generator: random holes, single goal, deterministic-with-slip transitions (0.8 intended, 0.1 each perpendicular).
+2. Represent P as a |S| × |A| × |S| numpy array; R as |S| × |A|. Encode terminal states by setting P[term, ·, term] = 1, R[term, ·] = 0.
+3. Implement value iteration as a tight numpy loop using vectorized Bellman backups: `V_new = np.max(R + γ * (P @ V), axis=1)`.
+4. Implement policy iteration: policy evaluation via `np.linalg.solve(I - γ P^π, R^π)`; policy improvement as argmax.
+5. Run on grids 5×5 to 25×25; record iteration count and wall time.
+6. Plot: iterations and time vs. grid size; convergence trace (max ΔV per iteration on log y).
+7. Verify both algorithms produce identical π*.
+
+</details>
+
+#### Intermediate 2 — Tabular Q-learning on FrozenLake
+
+<span data-progress="module-3-intermediate-2">Tune Q-learning hyperparameters; compare to ground-truth value iteration.</span>
+
+**Problem.** Implement tabular Q-learning for `FrozenLake-v1` (4×4, slippery) from Gymnasium. Sweep α ∈ \{0.1, 0.3, 0.5\} × γ ∈ \{0.9, 0.95, 0.99\} × ε-schedules \{constant 0.1, linearly decay from 1.0 to 0.01 over 10k steps\}. For each config, train 50k steps × 10 seeds. Compare the learned policy's expected return to the value-iteration optimum. Plot learning curves with shaded bands across seeds.
+
+<details>
+<summary>Outline</summary>
+
+1. Install `gymnasium`; instantiate `FrozenLake-v1`.
+2. Encode the <abbr title="Markov Decision Process">MDP</abbr> P, R for ground-truth value iteration (use Gymnasium's `env.unwrapped.P` to extract probabilities).
+3. Run value iteration to get π*; compute expected return under π* via Monte Carlo (1000 rollouts).
+4. Implement tabular Q-learning with the specified hyperparameter grid.
+5. For each config, run 50k training steps × 10 seeds; every 1k steps evaluate the greedy policy on 100 episodes; record mean return.
+6. Plot learning curves: x = training step, y = mean return; shade ±1 std across seeds; separate panel per hyperparameter axis.
+7. Identify the best config; compare its converged return to V*.
+
+</details>
+
+#### Intermediate 3 — <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> on an adversarial route-denial game
+
+<span data-progress="module-3-intermediate-3">Implement <abbr title="Monte Carlo Tree Search">MCTS</abbr> and tune exploration.</span>
+
+**Problem.** Build a simple 2-player game: a "blue" agent starts at one corner of an 8×8 grid and must reach the opposite corner; a "red" agent simultaneously blocks one grid cell per turn. Implement <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> for blue. Vary the exploration constant c ∈ \{0.5, 1.0, √2, 2.0, 4.0\} and the budget ∈ \{100, 1k, 10k\} simulations per move. Plot blue's win rate against a random red over 100 games at each (c, budget) point.
+
+<details>
+<summary>Outline</summary>
+
+1. Define the game state: (blue_pos, red_blocked_set, turn). Action space: blue moves to neighbor; red picks a cell to block.
+2. Implement step, terminal check, winner determination.
+3. Implement <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> for blue: node carries state and per-action \{N, Q\}; tree policy uses <abbr title="Upper Confidence Bound 1 (bandit policy)">UCB1</abbr>.
+4. Simulate (rollout) phase: random uniform actions for both players until terminal.
+5. Run experiments: 100 games × 5 c-values × 3 budgets = 1500 games. Use multiprocessing.
+6. Plot blue's win rate vs. c (one line per budget).
+7. Discuss: optimal c usually around √2 for [0,1] rewards; budget scaling shows diminishing returns.
+
+</details>
+
+#### Hard 1 — <abbr title="Deep Q-Network">DQN</abbr> for CartPole-v1; ablate replay buffer and target network
+
+<span data-progress="module-3-hard-1">Reproduce the <abbr title="Deep Q-Network">DQN</abbr> stability recipe and quantify each component.</span>
+
+**Problem.** Implement <abbr title="Deep Q-Network">DQN</abbr> in PyTorch for `CartPole-v1`. Train three variants: (a) full <abbr title="Deep Q-Network">DQN</abbr> (replay + target network), (b) no replay (online updates only), (c) no target network (online network used for bootstrap). For each variant, run 5 seeds × 500 episodes. Plot mean episode reward with ±1 std bands. Discuss which component matters more on this task and why.
+
+<details>
+<summary>Outline</summary>
+
+1. Set up the network: 2-layer MLP (state → 128 → 128 → |A| Q-values). Adam optimizer.
+2. Implement replay buffer with `collections.deque`, max size 10k.
+3. Training loop: choose action ε-greedy (linear decay 1.0 → 0.05 over 200 episodes); step; store transition; sample batch; compute target with frozen network; update online network via <abbr title="Mean Squared Error">MSE</abbr> loss.
+4. Copy online → target every 100 steps.
+5. Variant (b): skip replay buffer, update on each transition directly.
+6. Variant (c): skip target network, use online network for bootstrap.
+7. Run 5 seeds × 500 episodes per variant; plot mean ± std reward curves.
+8. Discuss: target network usually matters most for stability; replay buffer also helps but CartPole is small enough to be tolerant.
+
+</details>
+
+#### Hard 2 — <abbr title="Partially Observable Markov Decision Process">POMDP</abbr> for a <abbr title="Unmanned Aerial Vehicle">UAV</abbr> with noisy target detection; solve with <abbr title="Partially Observable Monte Carlo Planning">POMCP</abbr>
+
+<span data-progress="module-3-hard-2">Model partial observability; solve with online sampling-based <abbr title="Partially Observable Markov Decision Process">POMDP</abbr> planner.</span>
+
+**Problem.** Model a <abbr title="Unmanned Aerial Vehicle">UAV</abbr> searching for 2 targets in a 4×4 grid. The <abbr title="Unmanned Aerial Vehicle">UAV</abbr> at position (x, y) can `move(direction)` (deterministic) or `scan()` (returns noisy target detection: P(detect | target in cell) = 0.8, P(detect | no target) = 0.1). Reward: +10 for each target located (scan that returns true above prior threshold), -1 per step. Solve as a <abbr title="Partially Observable Markov Decision Process">POMDP</abbr>. Use the <abbr title="Partially Observable Monte Carlo Planning">POMCP</abbr> algorithm (or pomdp-py library). Evaluate success rate vs. simulation budget on 100 randomized target placements.
+
+<details>
+<summary>Outline</summary>
+
+1. Install `pomdp-py` (`pip install pomdp-py`).
+2. Define the state: <abbr title="Unmanned Aerial Vehicle">UAV</abbr> position + target positions. Define the action space: move + scan.
+3. Define the observation model: scan returns a Boolean per cell with the specified noise; move returns no observation.
+4. Define the reward function as specified.
+5. Implement the <abbr title="Partially Observable Markov Decision Process">POMDP</abbr> using `pomdp-py`'s `Agent` and `Environment` classes.
+6. Use <abbr title="Partially Observable Monte Carlo Planning">POMCP</abbr> from the library with budget ∈ \{1k, 10k, 100k\} simulations per action.
+7. Run 100 random target placements; record success rate (both targets located) and average steps.
+8. Plot success rate vs. budget; plot avg steps vs. budget.
+
+</details>
+
+</div>

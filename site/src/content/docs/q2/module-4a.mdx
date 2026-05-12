@@ -1,0 +1,385 @@
+---
+title: "Module 4A — Behavior Trees: Foundations"
+description: "BT semantics, tick engine, memory nodes, design patterns, formal model."
+---
+
+<div data-module="module-4a">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §11.3 · Colledanchise & Ögren paper (primary) · Production context: <abbr title="Behavior Tree">BT</abbr> execution manager*
+
+> **Why this module is central:** Your execution manager uses BTs. Modules 4A and 4B together give you the formal foundation, the connection to planning, and the ability to evaluate whether your current <abbr title="Behavior Tree">BT</abbr> design is correct and extensible.
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+A **Behavior Tree (<abbr title="Behavior Tree">BT</abbr>)** is a reactive controller that decides *what to do next* by repeatedly traversing a tree of tasks. Each node in the tree returns one of three values — `Success`, `Failure`, or `Running` — and parent nodes compose these results according to fixed rules. The whole tree gets *ticked* (re-evaluated from the root) at a fixed frequency, typically 10–100 Hz, which gives the controller reactivity to changes in the world.
+
+BTs solve problems where:
+- The actor must **respond reactively** to a changing world (you can't precompute a plan because the world changes faster than you can replan)
+- The behavior is naturally **hierarchical** (high-level behaviors compose lower-level ones)
+- You need **modularity and composability** — adding a new behavior should not require rewriting existing ones
+- You need a representation that is **explainable** to operators and **verifiable** by tools
+
+BTs were invented for video-game AI (Halo 2, 2004) and migrated to robotics around 2010. Today they are the dominant reactive-controller representation in defense robotics (Boston Dynamics, NASA JPL, and most US/EU robotics primes use them). Compared to alternatives:
+- **FSMs** are more efficient but explode combinatorially when you try to combine many behaviors. BTs are more modular at a small runtime cost.
+- **HTNs (Module 2)** are *offline deliberative planners* — they decide the whole plan up front. BTs are *online reactive controllers* — they decide one tick at a time. They are complementary: <abbr title="Hierarchical Task Network">HTN</abbr> produces a plan; a <abbr title="Behavior Tree">BT</abbr> executes it with recovery.
+- **MDPs / <abbr title="Reinforcement Learning">RL</abbr> (Module 3)** maximize expected reward; BTs guarantee specific behavior. BTs are the right tool when you have known behavior to encode, not unknown behavior to learn.
+
+#### How the methods are organized
+
+```
+Behavior Trees — Foundations
+├── Node types (the BT vocabulary)
+│   ├── Control flow: Sequence, Fallback (Selector), Parallel
+│   ├── Execution: Action, Condition
+│   └── Decorators: Inverter, Repeat, RetryUntilSuccess, Timeout, …
+├── Execution semantics (the tick engine)
+│   ├── Memoryless (reactive) ticks
+│   └── Memory (stateful) ticks
+├── Design patterns (idioms)
+│   ├── Condition-Action pair
+│   ├── Fallback for recovery
+│   └── Monitor + Execute
+└── Formal model
+    ├── BT as a function W → W × {Success, Failure, Running}
+    └── Correctness properties: reactivity, modularity, composability, termination
+```
+
+Synthesis from goals and conversion from policies are Module 4B.
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Tick | One traversal of the tree from root, evaluating nodes |
+| Status | `Success`, `Failure`, or `Running` — the return value of each tick |
+| Root | The top of the tree; what gets ticked from |
+| Control flow node | An internal node that composes children — Sequence, Fallback, Parallel |
+| Execution node | A leaf node that does work — Action or Condition |
+| Decorator | A single-child node that transforms its child's return (Inverter, Retry, Timeout) |
+| Memory / Memoryless | Whether a control flow node resumes from the running child or restarts each tick |
+| Tick rate | Frequency at which the tree is re-evaluated (typically 10–100 Hz) |
+| Blackboard | Shared key/value store used by leaf nodes to communicate (in some <abbr title="Behavior Tree">BT</abbr> implementations) |
+
+#### Math prerequisites
+- Recursion (BTs are recursively defined)
+- Tree data structures and traversal
+- For the formal model: state-transition systems (Module 0); discrete-time dynamical systems
+- For verification: temporal logic basics (LTL / CTL) — only needed if you go deeper into formal verification
+
+### 2. Methods
+
+#### Method: Node Types and Tick Semantics
+
+**What it solves.** Provides the formal vocabulary that defines every <abbr title="Behavior Tree">BT</abbr>. Understanding these semantics is *the* prerequisite for everything else.
+
+**Description.** A <abbr title="Behavior Tree">BT</abbr> is a tree where each internal node is a *control flow node* and each leaf is an *execution node*. On each tick, the root is asked for its status; the root recursively ticks its children according to its type:
+
+- **Sequence (→).** Tick children left-to-right. Return `Failure` on the first child that returns `Failure`; return `Running` on the first child that returns `Running`; return `Success` only if all children return `Success`. Models AND-composition: "do all of these in order."
+- **Fallback / Selector (?).** Tick children left-to-right. Return `Success` on the first child that returns `Success`; return `Running` on the first child that returns `Running`; return `Failure` only if all children return `Failure`. Models OR-composition: "try these in order until one succeeds."
+- **Parallel (⇉, threshold M of N).** Tick all N children simultaneously. Return `Success` if at least M children return `Success`. Return `Failure` if more than N - M children return `Failure`. Otherwise `Running`. Models concurrent execution.
+- **Action.** Performs one command. Return `Running` while executing, `Success` on completion, `Failure` on error.
+- **Condition.** Evaluates a predicate on the world state. Returns `Success` if true, `Failure` if false. Never returns `Running`.
+
+**Pseudocode — <abbr title="Behavior Tree">BT</abbr> tick engine.**
+```
+function TICK(node, world_state):
+    if node is Sequence:
+        for child in node.children:
+            status ← TICK(child, world_state)
+            if status ≠ SUCCESS: return status
+        return SUCCESS
+
+    if node is Fallback:
+        for child in node.children:
+            status ← TICK(child, world_state)
+            if status ≠ FAILURE: return status
+        return FAILURE
+
+    if node is Parallel(M):
+        results ← [TICK(c, world_state) for c in node.children]
+        if count(SUCCESS, results) ≥ M: return SUCCESS
+        if count(FAILURE, results) > len(results) - M: return FAILURE
+        return RUNNING
+
+    if node is Action:
+        return EXECUTE(node.action, world_state)
+
+    if node is Condition:
+        return SUCCESS if EVAL(node.predicate, world_state) else FAILURE
+
+    if node is Decorator:
+        child_status ← TICK(node.child, world_state)
+        return node.transform(child_status)
+```
+
+**When to use it.**
+- Every <abbr title="Behavior Tree">BT</abbr> system uses these semantics — this is the contract you write against
+- When debugging a <abbr title="Behavior Tree">BT</abbr>, trace through this pseudocode on your tree
+
+**When NOT to use it.**
+- These are the *standard* semantics; some libraries (BehaviorTree.CPP, py_trees) add variations like *parallel with sync* — read your library's docs to confirm
+
+**See also.**
+- Colledanchise & Ögren — *Behavior Trees in Robotics and AI: An Introduction* (in `references/colledanchise_ogren_behavior_trees.pdf`), §1–§3
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §11.3 — Behavior Trees
+- BehaviorTree.CPP — most widely-used production <abbr title="Behavior Tree">BT</abbr> library (github.com/BehaviorTree/BehaviorTree.CPP)
+- py_trees — Python <abbr title="Behavior Tree">BT</abbr> library used in <abbr title="Robot Operating System 2">ROS2</abbr> (github.com/splintered-reality/py_trees)
+
+#### Method: Memory vs. Memoryless Nodes
+
+**What it solves.** Lets you control whether a control-flow node restarts from the leftmost child each tick (memoryless) or resumes from the running child (memory). The choice has large consequences for reactivity vs. efficiency.
+
+**Description.** **Memoryless Sequence** restarts from the first child on each tick, re-evaluating preceding conditions. This is more *reactive*: if a precondition becomes false during execution, the sequence detects it immediately. **Memory (stateful) Sequence** caches which child was running last tick and resumes there directly. This is more *efficient* and matches the intuition of "step-by-step procedure." The same distinction applies to Fallback (memoryless re-tries earlier fallbacks each tick; memory remembers which fallback was running).
+
+**Pseudocode — memory sequence.**
+```
+// Memoryless sequence: restart from child 0 every tick (default in this course)
+// Memory sequence (sequence*): resume from last running child
+
+function TICK-MEMORY-SEQUENCE(node, world_state):
+    start_index ← node.running_child_index    // 0 if last result wasn't Running
+    for i in start_index..len(node.children) - 1:
+        status ← TICK(node.children[i], world_state)
+        if status = RUNNING:
+            node.running_child_index ← i
+            return RUNNING
+        if status = FAILURE:
+            node.running_child_index ← 0
+            return FAILURE
+    node.running_child_index ← 0
+    return SUCCESS
+```
+
+**Reactivity property.** A <abbr title="Behavior Tree">BT</abbr> is *reactive* with respect to a condition c iff every tick that traverses past c re-evaluates c. Memoryless sequences are reactive at every condition before the current action; memory sequences skip earlier conditions once past them.
+
+**When to use it.**
+- **Memoryless (default in this course)** — reactive behavior; conditions are re-checked every tick; the right choice for safety-critical conditions (e.g., "battery above threshold")
+- **Memory** — when an earlier condition is genuinely a one-time guard (e.g., "initial setup completed") and re-evaluating wastes cycles
+
+**When NOT to use it (memory).**
+- Safety conditions must be re-checked — never wrap them in memory nodes
+- Conditions are cheap to evaluate — the efficiency win is minimal and reactivity matters more
+
+**See also.**
+- Colledanchise & Ögren §3.4 — Memory in behavior trees
+- BehaviorTree.CPP docs — explicit `Sequence` vs. `SequenceWithMemory` (`SequenceStar`)
+
+#### Method: <abbr title="Behavior Tree">BT</abbr> Design Patterns
+
+**What it solves.** Catalog of recurring <abbr title="Behavior Tree">BT</abbr> idioms that experienced authors use. Recognizing them shortens <abbr title="Behavior Tree">BT</abbr> design from hours to minutes; recognizing anti-patterns prevents production bugs.
+
+**Description.** The vocabulary above (Sequence, Fallback, Action, Condition, Decorator) is small. Most real BTs combine these into a handful of patterns:
+
+- **Condition-Action pair.** `Sequence(Condition(c), Action(a))` — "if c then do a." The reactive form of an if-statement. The condition is re-checked every tick (in memoryless mode), so the action aborts when c becomes false.
+- **Fallback for recovery.** `Fallback(TryPrimary, TryFallback, Alert)` — "try the primary; if it fails, try the fallback; if both fail, raise an alert." Common pattern for error handling.
+- **Monitor + Execute.** `Sequence(IsStillValid, ExecuteStep)` — wraps an action in a pre-condition check. If the precondition becomes false, the sequence returns Failure and the action aborts.
+- **Goal-Action pair.** `Fallback(Condition(GoalReached), Action(ProgressTowardGoal))` — "if at goal stop; else progress." Generalizes to multi-step plans.
+- **Decorator-wrapped retry.** `RetryUntilSuccess(Action, max_attempts=3)` — retry an action with a bounded count. Useful for transient failures.
+- **Subtree as macro.** Define `BehaviorPickAndPlace` as its own tree, reference it from multiple parents. Modularity in action.
+
+**Anti-patterns to avoid:**
+- **Non-reactive sequence with critical condition late.** `Sequence(LongAction, BatteryOk)` — battery is only checked *after* the long action, useless for aborting.
+- **Memory on safety conditions.** Wrapping a safety check in a memory node defeats its purpose.
+- **Deep nesting without decomposition.** Trees > 6 levels deep become unreadable; refactor into subtrees.
+- **Implicit shared state via globals.** Use an explicit blackboard, not module-level variables.
+
+**Pseudocode — pattern composition.**
+```
+// Goal-Action pattern: progress toward a goal until reached
+GoalAction(goal, action) ≡
+    Fallback(
+        Condition(goal_reached),
+        Action(action)
+    )
+
+// Pre-and-postcondition pattern: only run action when valid; verify after
+GuardedAction(pre, action, post) ≡
+    Sequence(
+        Condition(pre),
+        Action(action),
+        Condition(post)        // verifies action achieved expected effect
+    )
+```
+
+**When to use it (patterns in general).**
+- Always — patterns are the unit of reuse in <abbr title="Behavior Tree">BT</abbr> design
+
+**When NOT to use it.**
+- Don't force a pattern where it doesn't fit; sometimes a custom subtree is clearer
+
+**See also.**
+- Colledanchise & Ögren — *Behavior Trees in Robotics and AI*, §5 — Design principles
+- Iovino, Scukins, Styrud, Ögren & Smith (2022) — *A survey of behavior trees in robotics and AI*, RAS — patterns and anti-patterns
+
+#### Method: Formal Execution Model and Correctness Properties
+
+**What it solves.** Lets you reason about whether a <abbr title="Behavior Tree">BT</abbr> will achieve a goal, terminate, or deadlock. Without a formal model, <abbr title="Behavior Tree">BT</abbr> correctness is a code-review activity; with one, you can prove properties (and use verification tools).
+
+**Description.** Formalize a <abbr title="Behavior Tree">BT</abbr> as a function `f_T : W → W × {Success, Failure, Running}` where W is the set of world states. Each tick maps a world state to a new world state (since actions modify the world) and a status. A tree achieves goal G from initial state w₀ iff there exists a finite sequence of ticks that reaches a state in G with status `Success`. Several useful properties follow from this:
+
+- **Reactivity.** A subtree is reactive in condition c iff every reachable state through the subtree first evaluates c.
+- **Modularity.** A subtree's correctness depends only on its own structure and the world-state effects of its leaves — not on its parent or siblings.
+- **Composability.** If subtree T₁ is correct for goal G₁ and T₂ for G₂, then `Sequence(T₁, T₂)` is correct for `G₁ ∧ G₂` if T₁ doesn't undo G₁ during T₂'s execution.
+- **Termination.** A <abbr title="Behavior Tree">BT</abbr> terminates in finite ticks iff every leaf terminates and the tree has no infinite loops introduced by decorators (e.g., unbounded `Retry`).
+
+**Pseudocode — verifying a <abbr title="Behavior Tree">BT</abbr> against a goal via simulation.**
+```
+function VERIFY-BT-SIMULATION(tree, goal_predicate, initial_states, max_ticks):
+    // Property checked: from every initial_state, the tree reaches goal in ≤ max_ticks
+    for each w in initial_states:
+        for tick = 1..max_ticks:
+            status ← TICK(tree, w)
+            w ← UPDATE-WORLD(w, tree.last_action)
+            if goal_predicate(w) and status = SUCCESS:
+                break    // verified for this initial state
+        else:
+            return FALSE, w    // failed to reach goal from w within max_ticks
+    return TRUE, None
+```
+
+**When to use it.**
+- Specifying <abbr title="Behavior Tree">BT</abbr> correctness requirements rigorously
+- Before deploying a <abbr title="Behavior Tree">BT</abbr> in safety-critical contexts
+- As input to model-checking tools (NuSMV, SPIN) for exhaustive verification
+
+**When NOT to use it.**
+- Simple BTs with obvious behavior — formal verification is overkill
+- Pure perception/data-processing trees where determinism is trivial
+
+**See also.**
+- Colledanchise & Ögren §3 — Formal execution model
+- Biggar, Zamani & Shames (2020) — *A principled analysis of behavior trees*, arXiv — formal properties
+- Colledanchise, Marzinotto, Ögren (2014) — *Performance analysis of stochastic BTs*, ICRA
+
+### 3. Applications
+
+#### Easy 1 — Design a <abbr title="Behavior Tree">BT</abbr> for a supply drone
+
+<span data-progress="module-4a-easy-1">Draw a <abbr title="Behavior Tree">BT</abbr>, trace a tick sequence by hand.</span>
+
+**Problem.** A supply drone has the following behavior: fly to a destination; attempt delivery; if delivery succeeds, return to base; if delivery fails (e.g. no recipient), divert to an alternate drop site, then return to base. Design a <abbr title="Behavior Tree">BT</abbr> realizing this behavior using only Sequence, Fallback, Action, and Condition nodes. Draw the tree. Trace a tick sequence on a scenario where the drone flies successfully but the primary delivery fails — show node statuses at each tick until completion.
+
+<details>
+<summary>Outline</summary>
+
+1. Identify the actions: `FlyTo(dest)`, `Deliver(dest)`, `ReturnToBase`.
+2. Identify conditions if any: `AtDestination`, `DeliverySuccessful` (might be embedded in `Deliver` returning Success/Failure).
+3. Compose: root is a Sequence(FlyTo, Fallback(Deliver(primary), Sequence(FlyTo(alt), Deliver(alt))), ReturnToBase).
+4. Draw the tree as a labeled <abbr title="Directed Acyclic Graph">DAG</abbr>; annotate each node with its type.
+5. Trace ticks: tick 1 — FlyTo returns Running; tick 2..k — FlyTo returns Success on arrival, Deliver(primary) returns Failure, Fallback enters Sequence(FlyTo(alt), Deliver(alt)) which returns Running...
+6. Tabulate the (node, status) for each tick until the root returns Success.
+
+</details>
+
+#### Easy 2 — Convert a 3-state <abbr title="Finite-State Machine">FSM</abbr> to a <abbr title="Behavior Tree">BT</abbr>
+
+<span data-progress="module-4a-easy-2">Identify what the <abbr title="Behavior Tree">BT</abbr> representation adds over the <abbr title="Finite-State Machine">FSM</abbr>.</span>
+
+**Problem.** Consider a small <abbr title="Finite-State Machine">FSM</abbr> with three states: `Idle`, `Navigate`, `Execute`. Transitions: `Idle → Navigate` when a task is assigned; `Navigate → Execute` when arrived; `Execute → Idle` when finished. Convert this <abbr title="Finite-State Machine">FSM</abbr> to an equivalent <abbr title="Behavior Tree">BT</abbr>. Compare side-by-side: how would you add a "recover from obstacle" branch in each representation?
+
+<details>
+<summary>Outline</summary>
+
+1. List the <abbr title="Finite-State Machine">FSM</abbr> states, transitions, and guards as a transition table.
+2. Construct the <abbr title="Behavior Tree">BT</abbr>: root is a Fallback over the three states' actions, each guarded by a condition. E.g. `Fallback(Sequence(IsIdle, WaitForTask), Sequence(IsNavigating, Navigate), Sequence(IsExecuting, Execute))`.
+3. Show that this <abbr title="Behavior Tree">BT</abbr> produces the same observable behavior as the <abbr title="Finite-State Machine">FSM</abbr>.
+4. Now extend each: in the <abbr title="Finite-State Machine">FSM</abbr>, add `Navigate → AvoidObstacle → Navigate` and `Execute → AvoidObstacle → Execute` (4 transitions). In the <abbr title="Behavior Tree">BT</abbr>, add one `AvoidObstacle` subtree as a Fallback child *above* the others — single change.
+5. Conclude with the <abbr title="Behavior Tree">BT</abbr> modularity argument: a new behavior is added by adding a subtree, not modifying existing transitions.
+
+</details>
+
+#### Intermediate 1 — Implement the tick engine in Python
+
+<span data-progress="module-4a-intermediate-1">Build a minimal <abbr title="Behavior Tree">BT</abbr> engine from scratch; test on the drone scenario.</span>
+
+**Problem.** Implement the <abbr title="Behavior Tree">BT</abbr> tick engine in Python with Sequence, Fallback, Parallel, Action, Condition, and three decorators (Inverter, RetryUntilSuccess, Timeout). Test on the drone scenario from Easy 1; inject a 50% delivery failure rate; run 100 simulated missions; report success rate, average ticks-to-success, and tree-depth statistics.
+
+<details>
+<summary>Outline</summary>
+
+1. Define an enum `Status = {SUCCESS, FAILURE, RUNNING}`.
+2. Define an ABC `Node` with `tick(world_state) → Status`.
+3. Implement `Sequence`, `Fallback`, `Parallel(threshold)`, each as composite Node subclasses.
+4. Implement `Action(fn)`, `Condition(pred)` as leaf Node subclasses.
+5. Implement decorators: `Inverter(child)`, `RetryUntilSuccess(child, max_n)`, `Timeout(child, max_ticks)`.
+6. Build the drone tree; simulate world state changes; record statuses per tick.
+7. Inject failures: 50% probability that `Deliver` returns `Failure`.
+8. Run 100 simulated missions; collect statistics.
+9. Bonus: serialize tree to JSON for inspection.
+
+</details>
+
+#### Intermediate 2 — Add memory nodes; compare reactive vs. memory behavior
+
+<span data-progress="module-4a-intermediate-2">Quantify the reactivity-vs-efficiency tradeoff.</span>
+
+**Problem.** Extend your tick engine with `SequenceWithMemory` and `FallbackWithMemory`. Construct a 5-step mission tree once with all memoryless control flow and once with memory. Inject intermittent condition failures (e.g., battery dips below threshold during step 3); compare behaviors: did the memoryless version detect and abort? Did the memory version finish anyway? Quantify the tick-count overhead of memoryless.
+
+<details>
+<summary>Outline</summary>
+
+1. Implement `SequenceWithMemory` per pseudocode 4A.2; same for `FallbackWithMemory`.
+2. Build a 5-step mission as `Sequence(check_battery, plan, navigate, execute, report)` — both with and without memory.
+3. Simulate a scenario where battery dips below threshold during `navigate` (step 3 of 5).
+4. Run both trees in parallel sim; observe: memoryless aborts (returns Failure at step 1's re-check); memory continues (resumes at step 3, doesn't re-check step 1).
+5. Measure tick count: memoryless re-evaluates all earlier conditions every tick (more work); memory skips them.
+6. Plot tick count over time for both; show abort point for memoryless.
+7. Conclude: memoryless is safer; memory is faster; choose per-node based on whether the condition is safety-critical.
+
+</details>
+
+#### Hard 1 — <abbr title="Behavior Tree">BT</abbr> for an autonomous ground vehicle; verify formally
+
+<span data-progress="module-4a-hard-1">Combine four behaviors; prove goal-reachability under simplifying assumptions.</span>
+
+**Problem.** Design a <abbr title="Behavior Tree">BT</abbr> for an autonomous <abbr title="Unmanned Ground Vehicle">UGV</abbr> with four behaviors: navigate-to-waypoint, avoid-obstacle, recharge-battery, report-anomaly. Use the design patterns from the methods section. Formally verify (via simulation across a representative set of initial states) that the <abbr title="Behavior Tree">BT</abbr> reaches the navigate-to-waypoint goal under the assumption that obstacles are transient (each obstacle clears within 30 ticks). Identify the *invariants* that hold across all reachable states.
+
+<details>
+<summary>Outline</summary>
+
+1. List the behaviors with their preconditions and postconditions.
+2. Compose: root is `Fallback(Condition(WaypointReached), Sequence(Condition(BatteryOk), Fallback(Sequence(NoObstacle, NavigateStep), AvoidObstacleStep)), Sequence(BatteryLow, Recharge))` (refine as needed).
+3. Add `ReportAnomaly` as a parallel branch with priority.
+4. State the invariants: e.g., "battery never below safety threshold while moving," "no command issued while AvoidObstacle is running."
+5. Implement a simulator with discrete time; randomize obstacle appearance with 30-tick lifetimes; run 1000 scenarios.
+6. For each scenario, record whether the goal was reached and any invariant violations.
+7. Pass criterion: 100% goal-reach rate and zero invariant violations.
+
+</details>
+
+#### Hard 2 — Profile your production <abbr title="Behavior Tree">BT</abbr> execution manager
+
+<span data-progress="module-4a-hard-2">Apply the formal model to your real production system.</span>
+
+**Problem.** Take a representative subtree from your production <abbr title="Behavior Tree">BT</abbr> execution manager. Document its structure (anonymize as needed). Apply the analysis from Colledanchise & Ögren §3 and §5: classify each control-flow node as memoryless or memory; identify which subtrees are reactive vs. non-reactive in their key conditions; identify any anti-patterns (non-reactive sequences with critical conditions, memory on safety conditions, deep nesting). Write a 2-page report with recommendations.
+
+<details>
+<summary>Outline</summary>
+
+1. Extract or sketch a representative subtree from the production system.
+2. For each control-flow node, list its type and whether memory is enabled.
+3. List the safety-critical conditions in the system (battery, communication, geofence, etc.).
+4. For each safety condition, trace which tick path reaches it; determine if the path is reactive.
+5. List any anti-patterns found; for each, describe the failure mode it enables.
+6. Recommend changes: move safety conditions earlier; remove memory from safety branches; refactor deep subtrees.
+7. Estimate effort and risk for each recommendation.
+
+</details>
+
+---
+
+**Q2 Capstone:** Extend Q1's logistics planner with two layers:
+1. **<abbr title="Hierarchical Task Network">HTN</abbr> layer:** Decompose high-level missions into sub-tasks using PyHOP; the output of <abbr title="Hierarchical Task Network">HTN</abbr> planning is an ordered task list
+2. **<abbr title="Behavior Tree">BT</abbr> execution layer:** Convert the task list into a <abbr title="Behavior Tree">BT</abbr> at runtime; execute via your tick engine; on Action failure, trigger <abbr title="Hierarchical Task Network">HTN</abbr> replanning for the failed subtask
+3. **Probabilistic extension:** Model one route segment as an <abbr title="Markov Decision Process">MDP</abbr> (enemy contact probability); solve with value iteration; use the optimal policy to pick routes in the <abbr title="Planning Domain Definition Language">PDDL</abbr> domain
+- Evaluate: mission completion rate, replanning events, and total execution time on 15 randomized scenarios with injected failures
+
+---
+
+## Quarter 3 (Weeks 27–39): Nondeterminism, Refinement & Temporal Reasoning
+
+**Capstone Q3:** An online task execution system for a multi-step autonomous mission with temporal deadlines, contingent behaviors, and a <abbr title="Behavior Tree">BT</abbr>-based execution interface that synthesizes BTs from nondeterministic plans. This is the module most directly applicable to your production system.
+
+</div>

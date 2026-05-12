@@ -1,0 +1,252 @@
+---
+title: "Module 6 — Hierarchical Refinement"
+description: "RAE acting engine and UPOM lookahead."
+---
+
+<div data-module="module-6">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 14–16*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Module 2's HTNs solved the planning side: given an initial state and a goal, produce a hierarchically decomposed plan. But what about *acting*? In the real world, methods fail at runtime: the route is blocked, the device is broken, the precondition has become false. If you used <abbr title="Hierarchical Task Network">HTN</abbr>-then-execute, you'd have to re-plan from scratch whenever a method fails. That's expensive and discards information.
+
+The **Refinement Acting Engine (<abbr title="Refinement Acting Engine (APL)">RAE</abbr>)** from <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Chapters 14–16 is a closed-loop alternative: it *interleaves* decomposition and execution. <abbr title="Refinement Acting Engine (APL)">RAE</abbr> maintains a stack of tasks being refined. Each tick, the top of the stack is decomposed one level (if compound) or executed (if primitive). On failure, <abbr title="Refinement Acting Engine (APL)">RAE</abbr> tries an alternative method for the same task — no full replan needed. <abbr title="Refinement Acting Engine (APL)">RAE</abbr> pairs naturally with a <abbr title="Behavior Tree">BT</abbr> execution layer (Module 4A); the two together give your team a principled framework that handles the cases hand-authored BTs struggle with.
+
+The companion algorithm is **<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>** — <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>-based Planner via Operational Models — which uses Monte Carlo simulation (Module 3's <abbr title="Monte Carlo Tree Search">MCTS</abbr>, applied to the *method-selection* problem) to pick the *best* method to try first, rather than just trying methods in order.
+
+Relevance to your production context: <abbr title="Refinement Acting Engine (APL)">RAE</abbr> + <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> offers an alternative architecture to fully hand-authored BTs. Even if you don't adopt <abbr title="Refinement Acting Engine (APL)">RAE</abbr>, understanding it helps you reason about where your current <abbr title="Behavior Tree">BT</abbr> design falls in the design space — and where it might benefit from <abbr title="Refinement Acting Engine (APL)">RAE</abbr>-style ideas (e.g., method-selection lookahead).
+
+#### How the methods are organized
+
+```
+Hierarchical Refinement
+├── Acting
+│   └── Refinement Acting Engine (RAE) — online method-by-method decomposition with retry
+├── Planning over methods
+│   ├── UPOM — UCT lookahead over method choices
+│   └── Learning method selection — DNN-trained from RAE rollouts
+└── Connection to BTs
+    └── A RAE execution stack can be projected onto a dynamically-grown BT
+```
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Refinement | Synonym for decomposition (<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr>'s preferred term) |
+| Operational model | A method that *acts* in the world, not just describes outcomes |
+| <abbr title="Refinement Acting Engine (APL)">RAE</abbr> stack | The data structure <abbr title="Refinement Acting Engine (APL)">RAE</abbr> maintains — tasks under refinement |
+| Method retry | When <abbr title="Refinement Acting Engine (APL)">RAE</abbr> tries another method for the same task after a failure |
+| <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> | <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>-based simulation over method choices (cf. <abbr title="Monte Carlo Tree Search">MCTS</abbr> in Module 3) |
+
+#### Math prerequisites
+- Module 2 (HTNs) — <abbr title="Refinement Acting Engine (APL)">RAE</abbr> is conceptually <abbr title="Hierarchical Task Network">HTN</abbr>-with-online-retry
+- Module 3 (<abbr title="Monte Carlo Tree Search">MCTS</abbr> / <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>) — <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> is <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> over methods
+- Module 4A (BTs) — for the comparison with <abbr title="Behavior Tree">BT</abbr>-based execution
+
+### 2. Methods
+
+#### Method: Refinement Acting Engine (<abbr title="Refinement Acting Engine (APL)">RAE</abbr>)
+
+**What it solves.** Online task refinement with method-failure handling, without restarting the plan from scratch on every failure.
+
+**Description.** Maintain a stack of (task, attempted_methods) pairs. On each tick, look at the top of the stack. If it's a primitive command, execute it on the real environment; if it succeeded, pop; if it failed, pop and reinsert the parent compound task with the failed method marked, so the next tick tries an alternative. If the top is a compound task, select a method (using a heuristic or <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>), push the method's subtasks onto the stack.
+
+**Pseudocode.**
+```
+function RAE(initial_task, domain, state_estimator):
+    stack ← [(initial_task, [], 0)]    // (task, tried_methods, subtask_index)
+    while stack ≠ ∅:
+        (t, tried, idx) ← TOP(stack)
+        s ← state_estimator.current()
+        if t is primitive command:
+            result ← EXECUTE(t)
+            s ← state_estimator.update(result)
+            POP(stack)
+            if result = FAILURE:
+                HANDLE-FAILURE(stack, s, domain)
+        else:        // compound task
+            m ← SELECT-METHOD(t, s, domain, tried)
+            if m = NONE:
+                POP(stack)
+                HANDLE-FAILURE(stack, s, domain)    // no methods left, propagate
+            else:
+                POP(stack); PUSH(stack, (t, tried ∪ {m}, 0))   // remember tried
+                for subtask in REVERSED(SUBTASKS(m, s)):       // so head goes on top
+                    PUSH(stack, (subtask, [], 0))
+    return SUCCESS
+
+function HANDLE-FAILURE(stack, s, domain):
+    // Failure propagates up: parent must try another method
+    // Caller pops the failed sub-stack; this is invoked to clean up
+    pass    // most implementations just let the stack pop naturally
+```
+
+**When to use it.**
+- Method failures are expected at runtime and you have alternative methods
+- Replanning from scratch is expensive
+- You want plan-stability — failures should perturb the plan locally, not globally
+
+**When NOT to use it.**
+- Environment is fully predictable — <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> (Module 2) is simpler
+- You need formal correctness guarantees — <abbr title="Refinement Acting Engine (APL)">RAE</abbr> is heuristic
+- Methods don't have alternatives — <abbr title="Refinement Acting Engine (APL)">RAE</abbr> degrades to single-method <abbr title="Hierarchical Task Network">HTN</abbr>
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §14.1–§14.2 — Refinement Representation, Refinement Acting Engine
+- Patra, Ghallab, Nau & Traverso (2019) — *Acting and planning using operational models*, <abbr title="Association for the Advancement of Artificial Intelligence (conference and publisher)">AAAI</abbr>
+- Compare to Module 2 §6.1 (Reactive <abbr title="Hierarchical Task Network">HTN</abbr> Actor) — <abbr title="Refinement Acting Engine (APL)">RAE</abbr> is the <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> formalization
+
+#### Method: <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> — <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> Method Selection
+
+**What it solves.** Selects the *best* method to try first at each <abbr title="Refinement Acting Engine (APL)">RAE</abbr> choice point — using Monte Carlo simulation of the rest of the task. The "best" method is the one with the highest simulated expected utility.
+
+**Description.** When <abbr title="Refinement Acting Engine (APL)">RAE</abbr> reaches a method-selection point, instead of picking the first applicable method (or by heuristic), invoke <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>: simulate the rest of the <abbr title="Refinement Acting Engine (APL)">RAE</abbr> execution under each candidate method; estimate each method's utility; pick the argmax. The simulator is the operational model itself — <abbr title="Refinement Acting Engine (APL)">RAE</abbr> re-entered with stochastic outcomes for nondeterministic actions.
+
+**Pseudocode.**
+```
+function UPOM(task, s, domain, methods, budget):
+    // Returns: best method to try first
+    stats ← {m: {visits: 0, total_reward: 0} for m in methods}
+    for i = 1..budget:
+        m ← UCB1-SELECT(stats)        // exploration / exploitation tradeoff
+        reward ← SIMULATE-RAE(task, s, domain, first_method=m)
+        stats[m].visits += 1
+        stats[m].total_reward += reward
+    return argmax_m (stats[m].total_reward / stats[m].visits)
+
+function UCB1-SELECT(stats):
+    total ← sum(s.visits for s in stats.values())
+    return argmax_m (
+        stats[m].total_reward / max(stats[m].visits, 1)
+        + sqrt(2 * ln(total) / max(stats[m].visits, 1))
+    )
+
+function SIMULATE-RAE(task, s, domain, first_method=None):
+    // Run RAE in simulation; return cumulative reward (or success indicator)
+    sim_stack ← [(task, [], 0)]
+    if first_method: bias method-selection to first_method on the first decision
+    while sim_stack ≠ ∅:
+        // ... (RAE loop but with simulated execution and stochastic outcomes)
+        ...
+    return cumulative_reward
+```
+
+**When to use it.**
+- Multiple applicable methods at each choice point with widely different utilities
+- Simulation budget is available (you can run <abbr title="Refinement Acting Engine (APL)">RAE</abbr> in simulation many times per real tick)
+- Method choice has long-tail consequences (a bad choice causes cascading failures later)
+
+**When NOT to use it.**
+- Single-method-per-task — no choice to make
+- Real-time constraints prohibit Monte Carlo simulation per decision
+- Domain not simulable accurately enough for rollouts to be useful
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §15.3 — An <abbr title="Monte Carlo Tree Search">MCTS</abbr> Planning Algorithm (<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>)
+- Patra, Mason, Bercher, Ghallab, Nau & Traverso (2020) — *<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>: Learning to act using <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> and operational models*, <abbr title="International Conference on Automated Planning and Scheduling">ICAPS</abbr>
+
+#### Method: Learning Method Selection from <abbr title="Refinement Acting Engine (APL)">RAE</abbr> Rollouts
+
+**What it solves.** Replaces <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>'s expensive simulation with a learned neural network that scores methods at each decision point. Combines <abbr title="Refinement Acting Engine (APL)">RAE</abbr>'s runtime efficiency with <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>'s planning quality.
+
+**Description.** Collect <abbr title="Refinement Acting Engine (APL)">RAE</abbr>-<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> rollouts: at each method-selection decision, record `(state_features, candidate_methods, chosen_method, eventual_reward)`. Train a network `f(state, method) → predicted_utility`. Deploy <abbr title="Refinement Acting Engine (APL)">RAE</abbr> with `SELECT-METHOD = argmax_m f(state, m)`.
+
+**Pseudocode (training data collection).**
+```
+function COLLECT-UPOM-DATA(domain, n_episodes):
+    data ← []
+    for episode = 1..n_episodes:
+        scenario ← RANDOM-SCENARIO(domain)
+        rae_trace ← RAE-with-UPOM(scenario, log_decisions=True)
+        for decision in rae_trace.decisions:
+            data.append({
+                'state_features': decision.state,
+                'task': decision.task,
+                'method_chosen': decision.method,
+                'reward': decision.subtree_reward
+            })
+    return data
+
+function TRAIN-METHOD-SCORER(data):
+    // Train f(state, task, method) → reward
+    model ← MLP(input_dim=state_dim + task_embed + method_embed)
+    model.fit(data, loss=MSE, optimizer=Adam)
+    return model
+```
+
+**When to use it.**
+- After collecting enough <abbr title="Refinement Acting Engine (APL)">RAE</abbr>-<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> data to train (~10^3 decisions)
+- You want <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>-quality decisions at <abbr title="Refinement Acting Engine (APL)">RAE</abbr> speed
+- Production deployment where simulation budget is the bottleneck
+
+**When NOT to use it.**
+- Domain too small to justify training; <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> is fine directly
+- Method library will change often; you'd need to retrain frequently
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §16.1 — Learning to guide <abbr title="Refinement Acting Engine (APL)">RAE</abbr> and <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>
+- Hierarchical <abbr title="Reinforcement Learning">RL</abbr> literature — many parallels with options framework
+
+### 3. Applications
+
+#### Easy 1 — Trace <abbr title="Refinement Acting Engine (APL)">RAE</abbr> on a 3-level task with one failure
+
+<span data-progress="module-6-easy-1">Hand-execute the <abbr title="Refinement Acting Engine (APL)">RAE</abbr> stack on a resupply mission.</span>
+
+**Problem.** Consider the task `resupply-mission` decomposing into `drive(depot)` + `load(supplies)` + `drive(FOB)` + `unload`. Each subtask is primitive in the simplest model. Trace <abbr title="Refinement Acting Engine (APL)">RAE</abbr>'s stack at each step, including one `load` failure that triggers a method retry (assume the `load` task has a second method `manual-load` that always succeeds).
+
+<details>
+<summary>Outline</summary>
+
+1. Diagram the stack at tick 0 (just `[resupply-mission]`).
+2. Tick 1: pop resupply-mission, push the four subtasks (in reverse order so head is on top).
+3. Ticks 2–N: execute drive(depot), then load(supplies) — fails. Pop the failed primitive; HANDLE-FAILURE finds the parent compound (load with method `auto-load`) and retries with method `manual-load`.
+4. Continue executing manual-load (success), then drive(<abbr title="Forward Operating Base">FOB</abbr>), then unload (success).
+5. Show the stack snapshot at each tick.
+6. Compare to "blind retry" (just re-run auto-load): <abbr title="Refinement Acting Engine (APL)">RAE</abbr> switches methods, doesn't retry the failed primitive blindly.
+
+</details>
+
+#### Intermediate 1 — Implement <abbr title="Refinement Acting Engine (APL)">RAE</abbr> in Python; measure recovery rate
+
+<span data-progress="module-6-intermediate-1">Build <abbr title="Refinement Acting Engine (APL)">RAE</abbr> and quantify recovery as failure rate increases.</span>
+
+**Problem.** Implement <abbr title="Refinement Acting Engine (APL)">RAE</abbr> in Python for a simulated 5-room fetch task. Each `move` and `pickup` primitive has a configurable failure probability p (the simulator's controlled variable). Each compound task has 2 methods (a fast/risky one and a slow/safe one). Run 100 trials per p ∈ \{0.0, 0.1, 0.2, 0.3, 0.4\}. Measure: success rate, average task completion time, method-switch count per trial.
+
+<details>
+<summary>Outline</summary>
+
+1. Define a 5-room layout with object locations.
+2. Define the compound tasks: `fetch(obj)` → `go-to(loc(obj))` + `pickup(obj)` + `return-home`. `go-to(l)` has two methods: `direct-path` (fast, 1 step, can fail) and `safe-path` (slow, 2 steps, can also fail but at lower rate).
+3. Implement <abbr title="Refinement Acting Engine (APL)">RAE</abbr> per pseudocode 6.1.
+4. Implement a simulator: each primitive's outcome is success with probability `(1 - p)` else failure.
+5. Run 100 trials per p ∈ \{0.0, 0.1, 0.2, 0.3, 0.4\}.
+6. Record: success rate, average steps to complete, methods-switched count.
+7. Plot success rate vs. p and average steps vs. p.
+
+</details>
+
+#### Hard 1 — <abbr title="Refinement Acting Engine (APL)">RAE</abbr> + <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> with learned method selection
+
+<span data-progress="module-6-hard-1">Add <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> lookahead; train a neural method scorer from rollouts.</span>
+
+**Problem.** Extend the Intermediate-1 implementation with <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> lookahead (<abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr> over method choices). Then collect 500 rollouts; train a feedforward neural network (Method-Scorer) to predict the reward for each (state, task, method) triple. Compare three policies: (a) greedy method selection, (b) <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> at deploy time, (c) Method-Scorer (no simulation at deploy). Report mission completion rate and per-decision latency.
+
+<details>
+<summary>Outline</summary>
+
+1. Implement <abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> per pseudocode 6.2; budget = 100 simulations per decision.
+2. Run 500 episodes with <abbr title="Refinement Acting Engine (APL)">RAE</abbr>+<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr>; log each decision as `(state_features, task_id, chosen_method, eventual_reward)`.
+3. Define state_features: a numeric encoding of relevant world state (room location, holding object, etc.).
+4. Train a small MLP (state → method-scores). Use PyTorch. <abbr title="Mean Squared Error">MSE</abbr> loss on eventual_reward.
+5. Implement a third policy: Method-Scorer — at each decision pick `argmax_m model(state, task, m)`.
+6. Evaluate all three policies on 200 held-out scenarios.
+7. Report success rate and per-decision latency (<abbr title="UCT-based Planner via Operational Models (APL)">UPOM</abbr> is slow; Method-Scorer is fast).
+
+</details>
+
+</div>

@@ -1,0 +1,240 @@
+---
+title: "Module 9 — LLMs, Perception & Goal Reasoning"
+description: "LLM+PDDL pipeline, plan monitoring, anomaly detection."
+---
+
+<div data-module="module-9">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 23–24 · <abbr title="Large Language Model">LLM</abbr>+planning survey paper*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+The final module covers three loosely related topics that are too recent for full chapter treatment but too important to skip: (a) using **Large Language Models** as components in planning systems, (b) **perception and information gathering** as part of acting, and (c) **goal reasoning** — how does an actor manage its own goals over time, including adopting, dropping, and reprioritizing them.
+
+These topics share a common theme: **moving beyond the closed-world assumption** that has been implicit since Module 0. Until now, the planner knew the domain, the goal, and the state. In real defense systems, all three may be uncertain or change: operators may give vague <abbr title="Natural Language">NL</abbr> instructions (<abbr title="Large Language Model">LLM</abbr> translation needed), sensors may produce ambiguous observations (perception), and missions may evolve (goal reasoning).
+
+Problems this module addresses:
+- **Operator <abbr title="Natural Language">NL</abbr> interfaces** — an operator says "patrol sector 3 then resupply at the <abbr title="Forward Operating Base">FOB</abbr>"; the system must translate to a formal plan.
+- **State estimation from imperfect sensors** — what the actor *thinks* the state is may differ from reality; planning must hedge against this.
+- **Information-gathering actions** — sometimes the best action is to look or scan, not to act on the world.
+- **Multi-goal trade-offs** — when does an actor switch from one goal to another?
+- **Plan monitoring** — detecting plan failure early and replanning before things go wrong.
+
+#### How the methods are organized
+
+```
+Advanced Topics
+├── LLMs in planning
+│   ├── LLM as planner (zero-shot, unreliable)
+│   ├── LLM as NL→PDDL translator (paired with symbolic planner — reliable)
+│   └── LLM as heuristic / explanation generator
+├── Perceiving & Information Gathering
+│   ├── State estimation (Bayes filter, particle filter)
+│   └── Information-gathering as deliberate action (active perception)
+└── Goal Reasoning
+    ├── Goal lifecycle (formulate, select, achieve, abandon)
+    └── Plan monitoring & anomaly detection
+```
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| <abbr title="Large Language Model">LLM</abbr> | Large Language Model (GPT-4, Claude, etc.) — neural network that generates text |
+| In-context learning | <abbr title="Large Language Model">LLM</abbr> "learning" from examples in its prompt, without weight updates |
+| <abbr title="Natural Language">NL</abbr>→<abbr title="Planning Domain Definition Language">PDDL</abbr> | Translating a natural-language description to a <abbr title="Planning Domain Definition Language">PDDL</abbr> problem |
+| Hallucination | <abbr title="Large Language Model">LLM</abbr> produces a syntactically valid but incorrect (or fabricated) output |
+| Belief state | Probability distribution over true world states (from Module 3) |
+| Active perception | An action whose goal is to gather information, not change the world |
+| Goal lifecycle | The phases a goal goes through: formulated, selected, planned-for, executed, achieved or abandoned |
+| Plan monitor | A runtime check that compares observed state to expected state |
+
+#### Math prerequisites
+- Probability and Bayesian inference (for perception)
+- Information theory basics (entropy, KL divergence — for information-gathering)
+- Familiarity with <abbr title="Large Language Model">LLM</abbr> <abbr title="Application Programming Interface">API</abbr> calls (no deep ML required)
+
+### 2. Methods
+
+#### Method: <abbr title="Large Language Model">LLM</abbr> + Symbolic Planner Pipeline
+
+**What it solves.** Combines an <abbr title="Large Language Model">LLM</abbr>'s natural-language understanding with a classical symbolic planner's correctness guarantees. The <abbr title="Large Language Model">LLM</abbr> handles <abbr title="Natural Language">NL</abbr>→<abbr title="Planning Domain Definition Language">PDDL</abbr> translation; the symbolic planner produces a guaranteed-valid plan; the <abbr title="Large Language Model">LLM</abbr> translates the plan back to <abbr title="Natural Language">NL</abbr> for operator review.
+
+**Description.** Four phases: (1) **Translate** — prompt the <abbr title="Large Language Model">LLM</abbr> with the domain <abbr title="Planning Domain Definition Language">PDDL</abbr> and an <abbr title="Natural Language">NL</abbr> task description; it generates a <abbr title="Planning Domain Definition Language">PDDL</abbr> `(problem ...)` block. (2) **Validate** — run a <abbr title="Planning Domain Definition Language">PDDL</abbr> parser; if invalid, prompt the <abbr title="Large Language Model">LLM</abbr> with the error and ask for repair. (3) **Plan** — call a symbolic planner (Fast Downward, OPTIC, etc.) on the (domain, problem) pair. (4) **Explain** — prompt the <abbr title="Large Language Model">LLM</abbr> to translate the plan back to <abbr title="Natural Language">NL</abbr> for the operator. If the planner returns failure, prompt the <abbr title="Large Language Model">LLM</abbr> to diagnose (goal unreachable? initial state wrong?).
+
+**Pseudocode.**
+```
+function LLM-PDDL-PLANNER(nl_task, domain_pddl, planner, llm):
+    // Step 1: Translate
+    prompt ← BUILD-PROMPT(nl_task, domain_pddl, few_shot_examples)
+    pddl_problem ← llm.complete(prompt)
+
+    // Step 2: Validate (with one repair attempt)
+    err ← PARSE(pddl_problem)
+    if err ≠ NONE:
+        pddl_problem ← llm.complete(REPAIR-PROMPT(pddl_problem, err))
+        err ← PARSE(pddl_problem)
+        if err ≠ NONE: return ("PARSE_FAILED", err)
+
+    // Step 3: Plan
+    plan ← planner.solve(domain_pddl, pddl_problem, timeout=60s)
+    if plan = FAILURE:
+        diag ← llm.complete(DIAGNOSE-PROMPT(domain_pddl, pddl_problem))
+        return ("PLAN_FAILED", diag)
+
+    // Step 4: Explain
+    nl_plan ← llm.complete(EXPLAIN-PROMPT(plan, nl_task))
+    return ("OK", plan, nl_plan)
+```
+
+**When to use it.**
+- Operator-in-the-loop systems where <abbr title="Natural Language">NL</abbr> input is desired
+- Planning quality must be guaranteed (<abbr title="Large Language Model">LLM</abbr> alone hallucinates)
+- The <abbr title="Planning Domain Definition Language">PDDL</abbr> domain is stable; only problems change per task
+
+**When NOT to use it.**
+- The <abbr title="Large Language Model">LLM</abbr> cannot reliably produce valid <abbr title="Planning Domain Definition Language">PDDL</abbr> for your domain — improve prompts or fall back to forms
+- Latency is critical — <abbr title="Large Language Model">LLM</abbr> <abbr title="Application Programming Interface">API</abbr> calls add seconds
+- Air-gapped environments where no <abbr title="Large Language Model">LLM</abbr> is available
+
+**See also.**
+- <abbr title="Large Language Model">LLM</abbr>+planning survey (in `references/llmplus_planning_survey.pdf`)
+- Liu et al. (2023) — *<abbr title="Large Language Model">LLM</abbr>+P: Empowering large language models with optimal planning*, arXiv
+- Valmeekam et al. (2023) — *On the planning abilities of large language models*, NeurIPS — critical evaluation
+- Singh et al. (2023) — *ProgPrompt: Generating situated robot task plans using large language models*, ICRA
+
+#### Method: Plan Monitoring and Anomaly Detection
+
+**What it solves.** Detects plan failure at execution time before it cascades. Without monitoring, an actor might continue executing a plan whose preconditions have silently been violated.
+
+**Description.** Maintain an *expected state* trajectory predicted from the plan and the domain model. At each tick, compare the observed state to the expected state; compute a *divergence* metric (e.g., L1 distance on numeric fluents, symmetric difference on Boolean atoms). When divergence exceeds a threshold, classify the anomaly: minor → continue; major → replan; critical → abort.
+
+**Pseudocode.**
+```
+function PLAN-MONITOR(plan, domain, sensor, tolerance, abort_threshold):
+    expected ← INITIAL-STATE(plan)
+    for step in plan:
+        EXECUTE(step)
+        observed ← sensor.observe()
+        expected ← PROGRESS(expected, step, domain)
+        div ← DIVERGENCE(observed, expected)
+        if div > abort_threshold:
+            return ("ABORT", step, div, observed)
+        if div > tolerance:
+            return ("REPLAN", step, div, observed)
+        expected ← observed   // accept observation as ground truth
+    return ("SUCCESS", None, 0, expected)
+```
+
+**When to use it.**
+- Long-horizon plans where small errors accumulate
+- Stochastic or noisy environments
+- Production systems requiring observability
+
+**When NOT to use it.**
+- Deterministic environment with perfect sensors — monitoring is redundant
+- Action effects are themselves stochastic in a way the domain model captures — use <abbr title="Partially Observable Markov Decision Process">POMDP</abbr> belief tracking
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §24.2 — Monitoring
+- Fritz & McIlraith (2007) — *Monitoring plan optimality during execution*, <abbr title="International Conference on Automated Planning and Scheduling">ICAPS</abbr>
+- Pettersson (2005) — *Execution monitoring in robotics: A survey*, Robotics and Autonomous Systems 53
+
+#### Method: Information-Gathering as Deliberate Action
+
+**What it solves.** When the actor doesn't know enough to act, planning a sensing action (look, scan, ping) becomes a first-class choice. POMDPs (Module 3) provide the foundation; the practical methods here build on top.
+
+**Description.** Augment the action space with sensing actions whose effects are *observations*, not world-state changes. The "value" of a sensing action is the expected reduction in uncertainty (entropy of the belief state). At each decision point, the actor compares: should I act on the world now, or first reduce my uncertainty? <abbr title="Partially Observable Monte Carlo Planning">POMCP</abbr> (Module 3) does this automatically by treating belief-state branches as part of <abbr title="Monte Carlo Tree Search">MCTS</abbr>.
+
+**Pseudocode (sketch — entropy-driven greedy).**
+```
+function CHOOSE-NEXT-ACTION(belief, world_actions, sensing_actions):
+    // Compare expected immediate-reward of world actions
+    // with expected information-gain of sensing actions
+    best_world_action  ← argmax_a EXPECTED-REWARD(belief, a)
+    best_sense_action  ← argmax_s EXPECTED-ENTROPY-REDUCTION(belief, s)
+    if INFO-VALUE(best_sense_action) > REWARD-VALUE(best_world_action):
+        return best_sense_action
+    else:
+        return best_world_action
+
+function EXPECTED-ENTROPY-REDUCTION(belief, sense_a):
+    h_before ← entropy(belief)
+    h_after ← E_{obs}[ entropy(BAYES-UPDATE(belief, sense_a, obs)) ]
+    return h_before - h_after
+```
+
+**When to use it.**
+- Partial observability with explicit sensors
+- Multi-modal sensing (which sensor to use when)
+- Active search problems (find a target in an unknown environment)
+
+**When NOT to use it.**
+- Sensing is continuous and always-on (no decision to make)
+- The cost of sensing is negligible — just do it always
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §24.1 — Perceiving and Information Gathering
+- Kaelbling, Littman & Cassandra (1998) — *Planning and acting in partially observable stochastic domains*, <abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr> 101 — foundational POMDPs
+- Thrun, Burgard & Fox (2005) — *Probabilistic Robotics* — Bayes filter, particle filter for state estimation
+
+### 3. Applications
+
+#### Easy 1 — Prompt an <abbr title="Large Language Model">LLM</abbr> with a 5-step <abbr title="Unmanned Aerial Vehicle">UAV</abbr> mission; catalog failures
+
+<span data-progress="module-9-easy-1">Examine <abbr title="Large Language Model">LLM</abbr>-as-planner failure modes.</span>
+
+**Problem.** Pick an <abbr title="Large Language Model">LLM</abbr> (Claude, GPT-4) and prompt it with a 5-step <abbr title="Unmanned Aerial Vehicle">UAV</abbr> mission in plain English (no <abbr title="Planning Domain Definition Language">PDDL</abbr>): "Take off from base. Fly to point Alpha. Take 3 photos. Fly to point Bravo. Take 3 photos. Return to base. Output the plan as a numbered list with preconditions for each step." Verify the generated plan step-by-step: are preconditions correct? Is the ordering valid? Did the <abbr title="Large Language Model">LLM</abbr> hallucinate any actions or objects? Catalog 3 specific failure modes you observe, with quotes from the <abbr title="Large Language Model">LLM</abbr> output.
+
+<details>
+<summary>Outline</summary>
+
+1. Write the prompt with the mission description and an explicit format requirement.
+2. Try 3–5 different phrasings (e.g., "preconditions" vs. "what must be true beforehand") to see how robust the <abbr title="Large Language Model">LLM</abbr> is.
+3. For each output, manually check each step: is the precondition correct given prior steps?
+4. Common failure modes: (a) preconditions left implicit ("if you have fuel" — when fuel was never mentioned); (b) wrong ordering (returning before photos); (c) hallucinated actions ("calibrate camera" when not in domain).
+5. Write a 1-page mini-report documenting 3 failures with quotes.
+
+</details>
+
+#### Intermediate 1 — Implement the <abbr title="Large Language Model">LLM</abbr>+<abbr title="Planning Domain Definition Language">PDDL</abbr> pipeline
+
+<span data-progress="module-9-intermediate-1">Build <abbr title="Natural Language">NL</abbr>→<abbr title="Planning Domain Definition Language">PDDL</abbr>→plan→<abbr title="Natural Language">NL</abbr> end-to-end.</span>
+
+**Problem.** Implement the <abbr title="Large Language Model">LLM</abbr>+<abbr title="Planning Domain Definition Language">PDDL</abbr> pipeline (pseudocode 9.1) using the Claude <abbr title="Application Programming Interface">API</abbr>. Use your Module 1 cargo-transport <abbr title="Planning Domain Definition Language">PDDL</abbr> domain. Test on 15 <abbr title="Natural Language">NL</abbr> mission descriptions of varying complexity. Measure: (a) <abbr title="Planning Domain Definition Language">PDDL</abbr> parse rate (% of generations that parse); (b) plan validity rate (% that produce a valid plan); (c) error categories on failures.
+
+<details>
+<summary>Outline</summary>
+
+1. Set up `anthropic` Python client; ensure <abbr title="Application Programming Interface">API</abbr> key is configured (do *not* commit it).
+2. Build a system prompt that includes the full domain <abbr title="Planning Domain Definition Language">PDDL</abbr> and 2–3 few-shot <abbr title="Natural Language">NL</abbr>→problem examples.
+3. Implement the four-phase pipeline. Use a <abbr title="Planning Domain Definition Language">PDDL</abbr> parser (e.g., `pddl` package on PyPI) for validation.
+4. Compose 15 <abbr title="Natural Language">NL</abbr> mission descriptions: 5 easy (1–2 objects), 5 medium (3–5 objects), 5 hard (with implicit constraints).
+5. Run all 15 through the pipeline; record parse success, plan validity, and timing.
+6. Categorize failures: parse errors, unsolvable problems, semantically wrong problems.
+7. Report aggregate metrics and a per-mission table.
+
+</details>
+
+#### Hard 1 — Add plan monitoring to the Q3 capstone
+
+<span data-progress="module-9-hard-1">Wire monitoring + replanning trigger.</span>
+
+**Problem.** Add plan monitoring (pseudocode 9.2) to your Q3 capstone (<abbr title="Hierarchical Task Network">HTN</abbr> + temporal + <abbr title="Behavior Tree">BT</abbr> executor). Implement state divergence with a configurable tolerance. Trigger <abbr title="Hierarchical Task Network">HTN</abbr> replanning when divergence exceeds tolerance. Measure: (a) false-positive replan rate (replans triggered without actual problems); (b) detection latency (ticks from anomaly onset to replan trigger); (c) end-to-end mission success rate with monitoring enabled vs. disabled.
+
+<details>
+<summary>Outline</summary>
+
+1. Extend your Q3 capstone's <abbr title="Behavior Tree">BT</abbr> executor with a `monitor` subtree that runs in parallel with the main behavior.
+2. The monitor predicts the expected state at each tick (using the <abbr title="Hierarchical Task Network">HTN</abbr>'s primitive action schemas).
+3. Implement a divergence metric: count of mismatched atoms.
+4. Add two thresholds: tolerance (trigger replan) and abort_threshold (trigger abort).
+5. Run 30 randomized scenarios with synthetic anomalies injected at random times.
+6. Compare with-monitoring vs. without on (a) end-to-end success rate, (b) replan count per mission, (c) detection latency.
+7. Tune the tolerance to minimize false positives while detecting genuine anomalies.
+
+</details>
+
+</div>

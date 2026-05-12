@@ -1,0 +1,18 @@
+.DS_Store
+
+# Astro build artifacts
+site/dist/
+site/.astro/
+
+# Node dependencies
+site/node_modules/
+
+# Package manager lock files (keep package-lock.json if you prefer — remove this line if so)
+# site/package-lock.json
+
+# OS / editor noise
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

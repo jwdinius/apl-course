@@ -1,0 +1,63 @@
+---
+title: "Year Capstone — Full TAMP System"
+description: "Final integration project across all modules."
+---
+
+<div data-module="year-capstone">
+
+
+**Capstone Q4 / Year-End Project:** Full-stack autonomous task planning system.
+
+**System architecture:**
+```
+[Operator NL Input]
+        ↓
+[LLM → PDDL problem instance]  (Module 9)
+        ↓
+[HTN Task Planner]  (Module 2: PyHOP)
+        ↓
+[Temporal Feasibility Check]  (Module 7: STN)
+        ↓
+[TAMP: PDDLStream + RRT*]  (Module 8)
+        ↓
+[BT Execution Layer]  (Module 4A/4B: your tick engine)
+  ├── Condition nodes: state checks + sensor monitoring
+  ├── Action nodes: motion primitives + task commands
+  └── Recovery fallbacks: RAE-style re-refinement  (Module 6)
+        ↓
+[Plan Monitor + Anomaly Detection]  (Module 9)
+        ↓
+[Replanning trigger → HTN replanner]
+```
+
+**Evaluation across 25 randomized scenarios:**
+1. End-to-end success rate (<abbr title="Natural Language">NL</abbr> input → mission complete)
+2. Plan validity rate (<abbr title="Large Language Model">LLM</abbr>→<abbr title="Planning Domain Definition Language">PDDL</abbr> step)
+3. Motion planning success rate and path cost
+4. <abbr title="Behavior Tree">BT</abbr> execution completion rate under 3 failure injection rates (5%, 15%, 30%)
+5. Replanning frequency and latency
+6. Overall wall-clock time vs. scenario complexity
+
+**Reflection prompt:** After completing the year, write a 1-page technical assessment of how the formal concepts in this course connect to (or diverge from) your production system's architecture. Identify the 3 most impactful changes you would make based on what you've learned.
+
+---
+
+## Quarterly Milestone Summary
+
+| Quarter | Core Topics | Capstone Output |
+|---|---|---|
+| Q1 (Wk 1–13) | Foundations, Classical Planning | <abbr title="Planning Domain Definition Language">PDDL</abbr> logistics planner with A* + learned heuristic + online replanning |
+| Q2 (Wk 14–26) | HTNs, Probabilistic Models, <abbr title="Behavior Tree">BT</abbr> Foundations | <abbr title="Hierarchical Task Network">HTN</abbr> + <abbr title="Behavior Tree">BT</abbr> execution layer + probabilistic route selection |
+| Q3 (Wk 27–39) | <abbr title="Behavior Tree">BT</abbr> Synthesis, Nondeterminism, Refinement, Temporal | Mission execution system: temporal dispatch + <abbr title="Refinement Acting Engine (APL)">RAE</abbr> + <abbr title="Behavior Tree">BT</abbr> execution + AO* recovery |
+| Q4 (Wk 40–52) | Motion Planning, <abbr title="Task and Motion Planning">TAMP</abbr>, LLMs + Goal Reasoning | Full <abbr title="Task and Motion Planning">TAMP</abbr> pipeline: <abbr title="Natural Language">NL</abbr> → <abbr title="Planning Domain Definition Language">PDDL</abbr> → <abbr title="Hierarchical Task Network">HTN</abbr> → <abbr title="Simple Temporal Network">STN</abbr> → PDDLStream → <abbr title="Behavior Tree">BT</abbr> executor |
+
+---
+
+## Recommended Study Pace
+
+- **Weekdays:** 1 hour/day reading + working through pseudocode
+- **Weekends:** 3–4 hours/day on implementation exercises and projects
+- **Each module:** ~2–3 weeks; applications take longer than the reading
+- **Quarterly capstones:** Reserve the final 2 weeks of each quarter for integration and evaluation
+
+</div>

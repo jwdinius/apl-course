@@ -1,0 +1,362 @@
+---
+title: "Module 8 — Motion, Manipulation & Robotics"
+description: "C-space, PRM, RRT, RRT*, PDDLStream TAMP."
+---
+
+<div data-module="module-8">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 20–22 · LaValle (primary for §8.2–8.4) · <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> §26*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Modules 1–7 reasoned about *discrete* state spaces — atoms, predicates, finite sets. Module 8 moves to *continuous* state spaces: a robot's configuration is a point in `R^n` (joint angles for an arm, x-y-θ for a ground vehicle, x-y-z-roll-pitch-yaw for an aerial vehicle). The methods in this module find collision-free paths and motions through these continuous spaces, and then integrate them with the symbolic task planning from earlier modules.
+
+Three problem classes covered:
+1. **Motion planning** — given a start configuration and a goal configuration, find a collision-free path through configuration space (C-space).
+2. **Manipulation planning** — extends motion planning with the actor manipulating objects: pickup, place, grasp; involves switching between modes (free motion vs. carrying object).
+3. **Task and Motion Planning (<abbr title="Task and Motion Planning">TAMP</abbr>)** — the integration problem: a task planner proposes a symbolic plan (e.g., "pick block A, place on B"); a motion planner verifies whether the symbolic plan is geometrically feasible; the system iterates when it isn't.
+
+Real defense problems that fit:
+- **<abbr title="Unmanned Ground Vehicle">UGV</abbr> path planning** in cluttered outdoor terrain
+- **<abbr title="Unmanned Aerial Vehicle">UAV</abbr> 3D navigation** through urban environments
+- **Robotic <abbr title="Explosive Ordnance Disposal">EOD</abbr>** — pick up and dispose of objects
+- **Manipulation in confined spaces** — vehicle maintenance, internal inspections
+- **Multi-robot coordination** — multiple UGVs sharing a workspace
+
+#### How the methods are organized
+
+```
+Motion, Manipulation, Robotics
+├── C-space fundamentals
+│   ├── C-space, C-obstacle, C-free, DOF
+│   ├── Holonomic vs. non-holonomic
+│   └── Forward and inverse kinematics
+├── Motion planning
+│   ├── Exact (Voronoi, cell decomposition) — low-dim only
+│   ├── Potential fields — fast but local-minima prone
+│   ├── Sampling-based (PRM, RRT, RRT*) — high-dim, probabilistically complete
+│   └── Optimization-based (CHOMP, TrajOpt) — smooth trajectories
+├── Manipulation planning
+│   ├── Grasp planning
+│   └── Transit / transfer planning
+└── Task and Motion Planning (TAMP)
+    ├── PDDLStream — alternating symbolic plan + geometric sampling
+    └── Hierarchical TAMP
+```
+
+Choosing among them:
+- Low-dim (≤ 3): exact methods or grid search
+- Moderate dim (4–6): <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr> or <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>
+- High dim (6+, manipulators): <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>*, BIT*, or optimization-based
+- Smooth dynamics-feasible trajectories: optimization-based (CHOMP, TrajOpt)
+- Symbolic + geometric integration: <abbr title="Task and Motion Planning">TAMP</abbr> (PDDLStream)
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Configuration | A point in C-space — the full state of the robot's geometry |
+| C-space | Configuration space — the manifold of all configurations |
+| C-free | Subset of C-space without collisions |
+| C-obstacle | Subset of C-space where the robot is in collision |
+| <abbr title="Degrees of Freedom">DOF</abbr> | Degrees of Freedom — dimension of C-space |
+| Holonomic | All velocities directly controllable (e.g. omni-wheel robot) |
+| Non-holonomic | Velocity constraints prevent some motions (car: can't slide sideways) |
+| Forward kinematics | Joint angles → end-effector pose |
+| Inverse kinematics | End-effector pose → joint angles |
+| Steering function | "Move toward q_rand from q_near" — how <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> extends |
+| Probabilistic completeness | As samples → ∞, finds a path if one exists |
+| Asymptotic optimality | As samples → ∞, finds the optimal path (<abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>*) |
+
+#### Math prerequisites
+- Linear algebra (rotation matrices, homogeneous transforms)
+- Calculus (gradients for optimization-based motion planning)
+- Probability (sampling distributions for <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr>/<abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>)
+- Topology basics (C-space connectedness)
+
+### 2. Methods
+
+#### Method: Probabilistic Roadmap (<abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr>)
+
+**What it solves.** Builds a reusable graph of collision-free configurations and connections. Once built, the roadmap can answer many (start, goal) queries quickly.
+
+**Description.** Two phases. **Build:** sample N random configurations from C-space; reject those in collision; for each sample, connect to its k nearest neighbors with collision-free straight-line edges. **Query:** given (q_start, q_goal), connect each to the roadmap by trying to link to nearest neighbors, then run a graph search (A* / Dijkstra) on the roadmap.
+
+**Pseudocode 8.1 — Probabilistic Roadmap (<abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr>)**
+```
+function PRM-BUILD(C_free, K, N):
+    // Phase 1: Build roadmap
+    G ← (V={}, E={})
+    for i = 1..N:
+        q ← SAMPLE(C_free)      // uniform random sample in C-free
+        V ← V ∪ {q}
+        neighbors ← K-NEAREST(q, V \ {q})
+        for each q_near in neighbors:
+            if COLLISION-FREE-PATH(q, q_near):
+                E ← E ∪ {(q, q_near, dist(q, q_near))}
+    return G
+
+function PRM-QUERY(G, q_start, q_goal, C_free):
+    // Phase 2: Connect query points and search
+    for q in {q_start, q_goal}:
+        neighbors ← K-NEAREST(q, G.V)
+        for q_near in neighbors:
+            if COLLISION-FREE-PATH(q, q_near):
+                G.V ← G.V ∪ {q}; G.E ← G.E ∪ {(q, q_near)}
+    return ASTAR(G, q_start, q_goal)
+```
+
+**Probabilistic completeness.** Under mild assumptions (C-free is open and connected, samples are dense in C-free), <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr> finds a path (if one exists) with probability approaching 1 as N → ∞. Probability of failure decreases exponentially with N in the dispersion of the sample set.
+
+**When to use it.**
+- **Multi-query** scenarios — same C-space, many different (start, goal) pairs
+- Moderate dimensionality (~6 <abbr title="Degrees of Freedom">DOF</abbr>)
+- C-free is a single connected region
+
+**When NOT to use it.**
+- Single-query problems — <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> is more efficient
+- C-space changes between queries — must rebuild roadmap
+- Very high dimension (> ~12) — sampling becomes prohibitive
+
+**See also.**
+- LaValle (2006) §5.4 — *Sampling-based motion planning* (in `references/lavalle_planning_algorithms.pdf`)
+- Kavraki, Švestka, Latombe & Overmars (1996) — *Probabilistic roadmaps for path planning in high-dimensional configuration spaces*, IEEE TRA 12
+- OMPL (Open Motion Planning Library) — production sampling-based planner library
+
+#### Method: Rapidly-exploring Random Tree (<abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>)
+
+**What it solves.** Single-query motion planning. Grows a tree from the start configuration outward toward the goal. Fast, simple, probabilistically complete.
+
+**Description.** Repeatedly: sample a random configuration (with small bias toward the goal); find the nearest node in the tree; "steer" toward the sampled point by a small step size; if the steering edge is collision-free, add the new node and edge to the tree. Stop when the tree reaches the goal.
+
+**Pseudocode 8.2 — <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> (Rapidly-Exploring Random Tree)**
+```
+function RRT(q_start, q_goal, C_free, max_iter, step_size):
+    T ← {q_start}
+    for i = 1..max_iter:
+        q_rand ← SAMPLE(C_free)  // or q_goal with probability p_goal
+        q_near ← NEAREST(T, q_rand)
+        q_new  ← STEER(q_near, q_rand, step_size)  // extend toward q_rand
+        if COLLISION-FREE(q_near, q_new):
+            T ← T ∪ {q_new}; ADD-EDGE(T, q_near, q_new)
+            if dist(q_new, q_goal) < goal_radius:
+                return EXTRACT-PATH(T, q_start, q_new) + [q_goal]
+    return FAILURE
+```
+
+**When to use it.**
+- Single-query (one (start, goal) pair)
+- High dimensional state spaces (6+ <abbr title="Degrees of Freedom">DOF</abbr>)
+- C-space with narrow passages (<abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>'s Voronoi bias helps explore them)
+
+**When NOT to use it.**
+- Multi-query — use <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr>
+- Need asymptotic optimality — use <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>*
+- Smooth or dynamics-feasible trajectories required — use TrajOpt or CHOMP
+
+**See also.**
+- LaValle (2006) §5.5 — Rapidly Exploring Dense Trees
+- LaValle (1998) — *Rapidly-exploring random trees: A new tool for path planning*, technical report
+- LaValle & Kuffner (2001) — *Randomized kinodynamic planning*, IJRR
+
+#### Method: <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* (Asymptotic Optimality)
+
+**What it solves.** Like <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>, but converges to an optimal path as the number of samples grows. The cost: more work per sample (a rewiring step).
+
+**Description.** Same outline as <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>, with two additions: (a) **best-parent selection** — instead of attaching `q_new` to `q_near`, attach it to the lowest-cost neighbor within radius r; (b) **rewire** — after adding `q_new`, check whether any nearby node would have a lower-cost path through `q_new` and rewire if so. Radius r shrinks with the number of nodes to maintain asymptotic-optimality guarantees.
+
+**Pseudocode 8.3 — <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* (Asymptotically Optimal)**
+```
+function RRT-STAR(q_start, q_goal, C_free, max_iter, step_size, r):
+    T ← {q_start}; cost ← {q_start: 0}
+    for i = 1..max_iter:
+        q_rand ← SAMPLE(C_free)
+        q_near ← NEAREST(T, q_rand)
+        q_new  ← STEER(q_near, q_rand, step_size)  // extend toward q_rand
+        if COLLISION-FREE(q_near, q_new):
+            // RRT* addition: rewire through best neighbor
+            Q_near ← NEAR(T, q_new, r)  // all nodes within radius r
+            q_min ← argmin_{q ∈ Q_near} cost[q] + dist(q, q_new)
+            if COLLISION-FREE(q_min, q_new):
+                T ← T ∪ {q_new}; ADD-EDGE(T, q_min, q_new)
+                cost[q_new] ← cost[q_min] + dist(q_min, q_new)
+                // Rewire: check if q_new offers better path to neighbors
+                for q' in Q_near:
+                    if cost[q_new] + dist(q_new, q') < cost[q']:
+                        REWIRE(T, q', q_new)
+                        cost[q'] ← cost[q_new] + dist(q_new, q')
+    return BEST-GOAL-PATH(T, q_goal)
+```
+
+**Asymptotic optimality.** <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* converges to the optimal path cost as iterations → ∞. <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> converges to *a* path but not necessarily an optimal one.
+
+**When to use it.**
+- Quality of the path matters (length, energy, smoothness)
+- Single-query, high-dim
+- You have computation budget for the rewiring step
+
+**When NOT to use it.**
+- First feasible path is enough — <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> is faster
+- Very tight budget — <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* spends more per iteration
+
+**See also.**
+- Karaman & Frazzoli (2011) — *Sampling-based algorithms for optimal motion planning*, IJRR 30 — <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* paper
+- LaValle (2006) §5.6 — Sampling-based optimal planning
+
+#### Method: PDDLStream — Task and Motion Planning
+
+**What it solves.** Combines symbolic task planning (Module 1) with geometric motion / grasp planning. Solves problems like "stack 5 blocks in order" — the symbolic plan picks the order; the motion planner verifies each step is geometrically feasible; if not, the system replans.
+
+**Description.** Encode the domain in <abbr title="Planning Domain Definition Language">PDDL</abbr> with *streams* — sub-procedures that produce values (e.g., a `sample_grasp` stream generates valid grasp configurations). The planner alternates: solve a symbolic plan ignoring geometry; for each action needing geometric values, call the relevant stream to get them; if any stream fails for an action, mark that action infeasible and replan symbolically with the constraint added.
+
+**Pseudocode 8.4 — PDDLStream (<abbr title="Task and Motion Planning">TAMP</abbr>, sketch)**
+```
+function PDDLSTREAM(domain, problem, stream_map):
+    // stream_map: maps stream names to geometric samplers
+    // Alternate between symbolic planning and stream sampling
+    plan ← None
+    while plan is None or not GEOMETRICALLY-FEASIBLE(plan, stream_map):
+        plan ← SYMBOLIC-PLAN(domain, problem)  // Fast-Downward or similar
+        if plan is None: return FAILURE
+        // Check each action's geometric preconditions
+        for step in plan:
+            if not FEASIBLE(step):
+                // Call the stream sampler to generate a certificate (pose, grasp, etc.)
+                result ← CALL-STREAM(stream_map[step.stream], step.inputs)
+                if result is None:
+                    // Add infeasibility constraint to problem; replan
+                    problem ← ADD-FACT(problem, INFEASIBLE(step))
+                    plan ← None; break
+                else:
+                    problem ← ADD-FACT(problem, result)
+    return plan
+```
+
+**When to use it.**
+- Manipulation problems with both task structure and geometric constraints
+- Pick-and-place, multi-step assembly, mobile manipulation
+- You have a <abbr title="Planning Domain Definition Language">PDDL</abbr> background from Module 1
+
+**When NOT to use it.**
+- Pure motion planning — use <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* directly
+- Pure task planning — use Module 1's planners
+- Very high-dim geometric problems where sampling each stream is too expensive
+
+**See also.**
+- Garrett, Lozano-Pérez & Kaelbling (2020) — *PDDLStream: Integrating symbolic planners and blackbox samplers* (in `references/garrett2020_pddlstream.pdf`)
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §21.3 — Task, Motion, and Manipulation Planning
+- Toussaint et al. — *Logic-geometric programming* — alternative <abbr title="Task and Motion Planning">TAMP</abbr> framework
+
+### 3. Applications
+
+#### Easy 1 — Compute C-space obstacle for a 2-<abbr title="Degrees of Freedom">DOF</abbr> arm
+
+<span data-progress="module-8-easy-1">Sketch C-free; find shortest path by inspection.</span>
+
+**Problem.** Consider a planar 2-<abbr title="Degrees of Freedom">DOF</abbr> arm with links of length 1 and 0.8. Its base is at the origin; θ_1 ∈ [-π, π] is the shoulder angle and θ_2 ∈ [-π, π] is the elbow angle (relative to upper link). One rectangular obstacle exists: 1.5 ≤ x ≤ 2.0, 0.5 ≤ y ≤ 1.5. Compute (approximately, by sampling) the C-obstacle in the 2D C-space; sketch C-free; identify a shortest path from `(θ_1, θ_2) = (0, 0)` to `(π/2, 0)` by inspection.
+
+<details>
+<summary>Outline</summary>
+
+1. Write the forward kinematics: end-effector `x = cos(θ_1) + 0.8 * cos(θ_1 + θ_2)`, similarly for y.
+2. Discretize C-space (e.g., 100×100 grid over (θ_1, θ_2)).
+3. For each grid point, check whether either link crosses the obstacle. Use line-segment intersection.
+4. Plot C-space with collision points marked.
+5. Identify C-free regions; trace a path from start to goal that stays in C-free.
+6. The arm has to bend around the obstacle — the path is not a straight line in C-space.
+
+</details>
+
+#### Easy 2 — Trace 3 <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> iterations by hand
+
+<span data-progress="module-8-easy-2">Watch the tree grow.</span>
+
+**Problem.** Consider a 2D point robot in a 10×10 workspace with one rectangular obstacle at (4–6, 4–6). q_start = (1, 1), q_goal = (9, 9). Step size 1.5. Goal bias 0.1. Trace 3 <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> iterations using the seed-sampled points: tick 1 sample `(5, 8)`; tick 2 sample `(8, 3)`; tick 3 sample `(9, 9)` (the goal-bias hit). Show the tree after each iteration.
+
+<details>
+<summary>Outline</summary>
+
+1. Iteration 1: `q_rand = (5, 8)`. `q_near = (1, 1)` (only node). Steer toward (5, 8) by step 1.5; `q_new ≈ (1.84, 2.47)`. No collision. Add node and edge.
+2. Iteration 2: `q_rand = (8, 3)`. Nearest is (1.84, 2.47). Steer; `q_new ≈ (3.34, 2.59)`. No collision. Add.
+3. Iteration 3: `q_rand = (9, 9)`. Nearest is (3.34, 2.59). Steer; `q_new ≈ (4.51, 3.51)`. Check whether the edge from (3.34, 2.59) to (4.51, 3.51) crosses the obstacle (4–6, 4–6). If yes, reject; otherwise add.
+4. Draw the tree after each iteration; show start, goal, obstacle, tree nodes and edges.
+
+</details>
+
+#### Intermediate 1 — Implement <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr> for a 2-<abbr title="Degrees of Freedom">DOF</abbr> arm
+
+<span data-progress="module-8-intermediate-1">Build <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr>; compare to grid search.</span>
+
+**Problem.** Implement <abbr title="Probabilistic Roadmap (motion planner)">PRM</abbr> in Python for a 2-<abbr title="Degrees of Freedom">DOF</abbr> planar arm (use matplotlib for visualization). Build a roadmap with N = 500 samples and k = 10 nearest neighbors. Run 20 random (start, goal) queries; record path quality (length) and nodes explored vs. a baseline grid A* search on a 100×100 discretization of C-space. Plot the roadmap, a sample path, and the comparison table.
+
+<details>
+<summary>Outline</summary>
+
+1. Implement the 2-<abbr title="Degrees of Freedom">DOF</abbr> arm forward kinematics and a `collides(theta_1, theta_2)` collision-check.
+2. Sample N configurations uniformly in [-π, π]^2; reject collisions.
+3. For each sample, connect to k nearest neighbors via straight-line steering; check collision-free.
+4. For 20 random (start, goal) pairs, query the roadmap with A*.
+5. Implement a baseline: grid C-space at 100×100 resolution; A* over the 4- or 8-connected grid.
+6. Compare path length and nodes explored.
+7. Visualize one example path in both C-space and workspace.
+
+</details>
+
+#### Intermediate 2 — Implement <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> and <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>*; benchmark
+
+<span data-progress="module-8-intermediate-2">Side-by-side; show <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* asymptotic optimality.</span>
+
+**Problem.** Implement <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> and <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* in Python. Benchmark on 50 random 2D environments (random obstacle placement). For each environment, run both with budgets ∈ \{500, 1000, 2000, 5000\} iterations. Plot final path cost vs. iteration count for both (mean ± std over 50 environments). Confirm <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* asymptotically converges to the optimal cost (compute optimal via dense grid A* as ground truth).
+
+<details>
+<summary>Outline</summary>
+
+1. Implement a 2D environment with random rectangular obstacles (10–20 per env).
+2. Implement <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> per pseudocode 8.2.
+3. Implement <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* per pseudocode 8.3 with shrinking radius `r(n) = γ * (log n / n)^(1/2)` (Karaman-Frazzoli formula for 2D).
+4. Compute ground-truth optimal via 200×200 grid A* on each env.
+5. Run <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> and <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* with each budget on each env; record final path cost.
+6. Plot cost vs. iterations (log x); shade ±1 std.
+7. Confirm the <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* curve approaches the ground-truth optimum; <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr> plateaus above it.
+
+</details>
+
+#### Hard 1 — PDDLStream for tabletop block stacking
+
+<span data-progress="module-8-hard-1">Build a small <abbr title="Task and Motion Planning">TAMP</abbr> system with collision-aware stacking.</span>
+
+**Problem.** Implement a <abbr title="Task and Motion Planning">TAMP</abbr> system using PDDLStream and a 2D collision checker for tabletop manipulation: 5 blocks, 3 target locations, build a tower in a specified order. Use a streams interface to generate valid grasps and placements. Solve problems of increasing depth (build heights 1, 2, 3, 4, 5); report symbolic-plan count, geometric-call count, and total time.
+
+<details>
+<summary>Outline</summary>
+
+1. Define the <abbr title="Planning Domain Definition Language">PDDL</abbr> domain: types `block`, `location`, `pose`; predicates `at`, `on`, `clear`, `holding`, `at_pose`; actions `pickup`, `place`, `stack`.
+2. Define streams: `sample_grasp(block)` → grasp poses; `sample_placement(block, location)` → placement poses; `sample_collision_free_motion(start, end)` → motion existence.
+3. Implement a 2D scene with rectangular blocks; collision checker tests bounding-box overlap.
+4. Use PDDLStream (or a hand-rolled equivalent) to alternate symbolic planning and stream calls.
+5. Solve build heights 1..5; record metrics.
+6. Visualize a successful 5-block tower.
+
+</details>
+
+#### Hard 2 — Integrate <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* with <abbr title="Hierarchical Task Network">HTN</abbr> for a <abbr title="Unmanned Ground Vehicle">UGV</abbr> route-clearance task
+
+<span data-progress="module-8-hard-2">Hierarchy + geometric motion planning end-to-end.</span>
+
+**Problem.** A <abbr title="Unmanned Ground Vehicle">UGV</abbr> must clear a route from A to B. High-level task `clear-route(A, B)` decomposes (<abbr title="Hierarchical Task Network">HTN</abbr>) into: `navigate(A → checkpoint_1)`, `inspect(checkpoint_1)`, `navigate(checkpoint_1 → checkpoint_2)`, `inspect(checkpoint_2)`, `navigate(checkpoint_2 → B)`, `report`. Each `navigate(P → Q)` calls <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* in a 2D map with random obstacles. Implement end-to-end; run 20 scenarios; report mission success rate and average makespan.
+
+<details>
+<summary>Outline</summary>
+
+1. Define the <abbr title="Hierarchical Task Network">HTN</abbr> (PyHOP); compound task `clear-route(A, B)` with one method.
+2. Implement `inspect(checkpoint)` and `report` as fast primitives.
+3. For `navigate(P, Q)`, call your <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* implementation; if it fails, the mission fails.
+4. Generate 20 maps with random rectangular obstacles; place 2 random checkpoints between A and B.
+5. Run the full pipeline; record success rate, total time, <abbr title="Rapidly-exploring Random Tree (motion planner)">RRT</abbr>* iteration count per nav segment.
+6. Visualize one mission with the path drawn through the map.
+
+</details>
+
+</div>

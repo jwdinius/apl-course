@@ -1,0 +1,90 @@
+---
+import Default from '@astrojs/starlight/components/Head.astro';
+---
+
+<Default />
+
+<script is:inline>
+  // Progress tracking via localStorage. Any element with [data-progress="some-key"]
+  // gets a checkbox prepended; state syncs across pages with the same key.
+  (function () {
+    const STORAGE_KEY = 'apl-course-progress-v1';
+
+    function loadState() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      } catch {
+        return {};
+      }
+    }
+
+    function saveState(state) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+
+    function init() {
+      const state = loadState();
+      const elements = document.querySelectorAll('[data-progress]');
+      elements.forEach((el) => {
+        if (el.querySelector('.progress-checkbox')) return; // already wired
+        const key = el.getAttribute('data-progress');
+        const wrapper = document.createElement('label');
+        wrapper.className = 'progress-checkbox';
+        wrapper.title = 'Mark complete (saved locally)';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = !!state[key];
+        if (input.checked) el.classList.add('progress-done');
+        input.addEventListener('change', () => {
+          const s = loadState();
+          if (input.checked) {
+            s[key] = true;
+            el.classList.add('progress-done');
+          } else {
+            delete s[key];
+            el.classList.remove('progress-done');
+          }
+          saveState(s);
+          updateModuleProgress();
+        });
+        wrapper.appendChild(input);
+        el.prepend(wrapper);
+      });
+      updateModuleProgress();
+    }
+
+    function updateModuleProgress() {
+      const modules = document.querySelectorAll('[data-module]');
+      const state = loadState();
+      modules.forEach((m) => {
+        const items = m.querySelectorAll('[data-progress]');
+        if (items.length === 0) return;
+        let done = 0;
+        items.forEach((it) => {
+          const k = it.getAttribute('data-progress');
+          if (state[k]) done++;
+        });
+        const pct = Math.round((done / items.length) * 100);
+        let bar = m.querySelector('.module-progress');
+        if (!bar) {
+          bar = document.createElement('div');
+          bar.className = 'module-progress';
+          bar.innerHTML =
+            '<div class="module-progress-bar"><div class="module-progress-fill"></div></div>' +
+            '<div class="module-progress-label"></div>';
+          m.prepend(bar);
+        }
+        bar.querySelector('.module-progress-fill').style.width = pct + '%';
+        bar.querySelector('.module-progress-label').textContent =
+          done + ' / ' + items.length + ' complete (' + pct + '%)';
+      });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+    document.addEventListener('astro:page-load', init);
+  })();
+</script>

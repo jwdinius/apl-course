@@ -1,0 +1,319 @@
+---
+title: "Module 7 — Temporal Models"
+description: "STN consistency, STNU dynamic controllability, PDDL 2.1 temporal planning."
+---
+
+<div data-module="module-7">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 17–19*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Until now, every action in this course has been *instantaneous* — apply the action, get the successor state, no clock involved. Real operational problems have *time*: actions take measurable duration, some actions can run concurrently, deadlines exist, and synchronization between actors matters. This module covers planning when time is first-class.
+
+Three concerns drive the methods in this module:
+1. **Durative actions** — actions take time, and the state during an action's duration matters (you can't double-book the actor).
+2. **Concurrency** — multiple actions can run simultaneously; the planner must reason about overlaps.
+3. **Uncertainty in durations** — sometimes you don't control how long something takes (contingent durations); the schedule must remain executable across all possible durations.
+
+Real defense problems that fit:
+- **Coordinated strike with <abbr title="Time on Target">TOT</abbr> windows** — multiple vehicles must arrive at a target within a tight time window
+- **Multi-vehicle rendezvous** — two convoys must meet at a location; their durations are uncertain
+- **Maintenance under contingent repair times** — schedule the rest of the fleet while one repair takes an unknown duration in [4 h, 12 h]
+- **Refueling logistics** — a refueler can serve only one client at a time; minimize total time
+
+#### How the methods are organized
+
+```
+Temporal Planning
+├── Constraint reasoning
+│   ├── Simple Temporal Network (STN) — controllable durations, check consistency
+│   ├── STN with Uncertainty (STNU) — contingent durations, check controllability
+│   └── Dynamic controllability (DC) checking — Morris et al.
+├── Temporal planning
+│   ├── PDDL 2.1 forward search with durative actions — POPF, OPTIC
+│   └── Hybrid planners — alternate symbolic planning + temporal scheduling
+└── Online dispatch
+    └── STN/STNU dispatcher — execute schedule reacting to observed durations
+```
+
+#### Strong, weak, and dynamic controllability
+
+Mirrors Module 5's solution-quality classes for nondeterminism, applied to time:
+- **Strong controllability** — one fixed schedule works for *all* possible contingent durations. Most conservative; rarely feasible.
+- **Weak controllability** — *some* schedule works for each contingent assignment. The planner is allowed to know durations in advance.
+- **Dynamic controllability** — the dispatcher decides execution times *online*, adapting to durations as they're observed. Strikes the right balance for most real systems.
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Event | A timepoint (action start, action end, or external event) |
+| <abbr title="Simple Temporal Network">STN</abbr> | Simple Temporal Network — events plus difference constraints `l ≤ t_j - t_i ≤ u` |
+| <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> | <abbr title="Simple Temporal Network">STN</abbr> with Uncertainty — some constraints are *contingent* (the value picked by nature) |
+| Consistency | <abbr title="Simple Temporal Network">STN</abbr> has at least one schedule satisfying all constraints |
+| Controllability | <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> has a dispatch strategy that succeeds under all contingent durations |
+| Makespan | Total time from earliest start to latest end |
+| Contingent link | A constraint whose duration is uncontrollable (picked by environment) |
+| Durative action | An action with an explicit duration and at-start / at-end / over-all conditions |
+| <abbr title="Planning Domain Definition Language">PDDL</abbr> 2.1 | Temporal extension of <abbr title="Planning Domain Definition Language">PDDL</abbr> |
+| <abbr title="Time on Target">TOT</abbr> | Time on Target (defense term) — the time window when an action must occur |
+
+#### Math prerequisites
+- All-pairs shortest paths (Floyd-Warshall, Bellman-Ford) for <abbr title="Simple Temporal Network">STN</abbr> consistency
+- Constraint propagation; CSP basics
+- For <abbr title="Dynamic Controllability (STNU property)">DC</abbr> checking: directed-graph cycle detection
+- Familiarity with <abbr title="Planning Domain Definition Language">PDDL</abbr> from Module 1
+
+### 2. Methods
+
+#### Method: <abbr title="Simple Temporal Network">STN</abbr> Consistency (Floyd-Warshall)
+
+**What it solves.** Decide whether an <abbr title="Simple Temporal Network">STN</abbr> — a set of events plus difference constraints `l_ij ≤ t_j - t_i ≤ u_ij` — has a feasible schedule. Foundation for any time-aware planning.
+
+**Description.** Encode each constraint `t_j - t_i ≤ u_ij` as a directed edge from `i` to `j` with weight `u_ij`, and `t_i - t_j ≤ -l_ij` as a reverse edge. The <abbr title="Simple Temporal Network">STN</abbr> is consistent iff this distance graph has no negative-weight cycles. Run Floyd-Warshall to compute all-pairs shortest paths; if any diagonal `d[i][i] < 0`, the <abbr title="Simple Temporal Network">STN</abbr> is inconsistent.
+
+**Pseudocode.**
+```
+function STN-CONSISTENT(events, constraints):
+    n ← len(events)
+    d ← n × n matrix initialized to +∞
+    for i in 0..n-1: d[i][i] ← 0
+    for (i, j, l_ij, u_ij) in constraints:
+        d[i][j] ← min(d[i][j], u_ij)
+        d[j][i] ← min(d[j][i], -l_ij)
+    // Floyd-Warshall all-pairs shortest paths
+    for k in 0..n-1:
+        for i in 0..n-1:
+            for j in 0..n-1:
+                if d[i][k] + d[k][j] < d[i][j]:
+                    d[i][j] ← d[i][k] + d[k][j]
+    // Negative diagonal ⇒ inconsistent
+    for i in 0..n-1:
+        if d[i][i] < 0: return FALSE
+    return TRUE, d   // d gives tightest bounds on every t_j - t_i
+```
+
+**When to use it.**
+- Schedule feasibility check
+- Tightening user-provided bounds (the all-pairs distance matrix is the tightest equivalent network)
+- Subroutine in temporal planners
+
+**When NOT to use it.**
+- Durations are uncontrollable (contingent) — use <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> and <abbr title="Dynamic Controllability (STNU property)">DC</abbr> checking
+- Constraints are disjunctive (e.g., "either before A or after B") — TCSP territory
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §17.1 — Temporal Representation
+- Dechter, Meiri & Pearl (1991) — *Temporal constraint networks*, <abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr> 49 — original <abbr title="Simple Temporal Network">STN</abbr> paper
+- <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> 4e §11.5 (referenced) for resource/temporal extensions
+
+#### Method: Dynamic Controllability Check (<abbr title="Simple Temporal Network with Uncertainty">STNU</abbr>)
+
+**What it solves.** Decide whether an <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> has a dispatch strategy that succeeds under any choice of contingent durations. <abbr title="Simple Temporal Network">STN</abbr> consistency is not enough — even a consistent <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> may have *no* dispatch strategy if contingencies aren't right.
+
+**Description.** A contingent link `(A, c, B)` declares that B's time is chosen by nature in `[l, u]` after A. The <abbr title="Dynamic Controllability (STNU property)">DC</abbr> check (Morris, Muscettola & Vidal 2001) iteratively derives wait constraints — bounds that say "if we must reach j before B occurs, push the latest start back" — until a fixpoint. The classic algorithm has O(n^5) complexity; modern variants (Morris 2014) achieve O(n^3).
+
+**Pseudocode (sketch).**
+```
+function DYNAMIC-CONTROLLABLE(STNU):
+    // STNU: events, ordinary edges, contingent links (A, c, B, l, u)
+    changed ← True
+    while changed:
+        changed ← False
+        for each contingent link (A, c, B, l, u):
+            for each ordinary edge (B, j, w):     // edges from B to other events
+                // Derive new constraint on (A, j) reflecting B's uncertainty
+                new_w ← w + l                     // lower-case derivation
+                if tightens edge (A, j) to new_w: changed = True
+                new_w ← w + u                     // upper-case derivation
+                if tightens edge (A, j) to new_w: changed = True
+            // … additional reduction rules (forbidden-wait, etc.)
+        if NEGATIVE-CYCLE(): return NOT-DC
+    return DC
+```
+
+**When to use it.**
+- Scheduling with uncontrollable durations (sensor return time, repair completion, etc.)
+- Before deploying a schedule that depends on contingent events
+- Subroutine in temporal planners that handle uncertainty
+
+**When NOT to use it.**
+- All durations are controllable — <abbr title="Simple Temporal Network">STN</abbr> consistency suffices
+- The strategy can re-plan globally on duration observation — full dynamic re-planning may be simpler than <abbr title="Dynamic Controllability (STNU property)">DC</abbr>
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §18.1 — Controllable Temporal Networks
+- Morris, Muscettola & Vidal (2001) — *Dynamic control of plans with temporal uncertainty*, IJCAI
+- Morris (2014) — *Dynamic controllability and dispatchability relationships*, CPAIOR — O(n^3) <abbr title="Dynamic Controllability (STNU property)">DC</abbr>
+
+#### Method: <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> Dispatching (Online Execution)
+
+**What it solves.** Executes a dynamically-controllable <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> schedule in real time, deciding when to fire each event based on the durations observed so far.
+
+**Description.** Maintain the current "allowed" execution interval for each event from the <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr>'s distance matrix. Wait until an event's earliest-time is reached and no other constraint blocks it; fire it. When a contingent event occurs, update the distance matrix and continue. The key invariant: at every moment, the remaining <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> is still dynamically controllable.
+
+**Pseudocode (sketch).**
+```
+function DISPATCH(stnu, observed_durations_stream):
+    executed ← {}; current_time ← 0
+    while not all events executed:
+        ready ← {e : earliest-time(e) ≤ current_time and all preds executed}
+        if any event in ready is controllable:
+            fire next-earliest one
+            executed.add(fired_event)
+        else:
+            // Wait for a contingent event or time advance
+            (event, time) ← observed_durations_stream.next()
+            current_time ← time
+            executed.add(event)
+        // Re-tighten distance matrix incrementally
+        UPDATE-STNU(stnu, fired_event, time)
+    return executed
+```
+
+**When to use it.**
+- Online execution of a temporally-constrained plan
+- Combining offline planning with online dispatching for missions with <abbr title="Time on Target">TOT</abbr> windows
+
+**When NOT to use it.**
+- Schedule is fully fixed (no contingencies); a simple timer suffices
+- Real-time guarantees needed beyond what <abbr title="Dynamic Controllability (STNU property)">DC</abbr> provides — use formal scheduling (RT-CSP)
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §18.2 — A Dispatching Algorithm
+- Muscettola, Morris & Vidal (1998) — *Reformulating temporal plans for efficient execution*, KR
+
+#### Method: Forward-Search Temporal Planning (<abbr title="Planning Domain Definition Language">PDDL</abbr> 2.1)
+
+**What it solves.** Generates a temporal plan — actions with start times and durations — using forward search over states augmented with a clock and the set of currently executing actions.
+
+**Description.** Extend the classical search node to `(state, time, executing_actions)`. Successor generation considers two cases: (a) start a new durative action by applying its *at-start* effects; (b) advance time to the next event (an executing action's end) and apply *at-end* effects. The state during an action's duration must satisfy the action's *over-all* conditions.
+
+**Pseudocode.**
+```
+function TEMPORAL-FORWARD-SEARCH(s0, goal, D):
+    state ← (s0, t=0, executing={})
+    frontier ← priority-queue with (makespan(state), state)
+    while frontier ≠ ∅:
+        (_, (s, t, executing)) ← POP-MIN(frontier)
+        if s ⊨ goal: return EXTRACT-PLAN
+        // Option (a): start a new durative action
+        for each a ∈ APPLICABLE-DURATIVE(s, t):
+            s_start ← APPLY-AT-START(s, a)
+            new_state ← (s_start, t, executing ∪ {(a, t + d(a))})
+            PUSH(frontier, (t + d(a) + h(new_state), new_state))
+        // Option (b): advance time to next event end
+        if executing ≠ ∅:
+            (a, end_time) ← MIN-END-TIME(executing)
+            s_end ← APPLY-AT-END(s, a)
+            new_state ← (s_end, end_time, executing \ {(a, end_time)})
+            PUSH(frontier, (end_time + h(new_state), new_state))
+    return FAILURE
+```
+
+**When to use it.**
+- You can model the domain in <abbr title="Planning Domain Definition Language">PDDL</abbr> 2.1 (durative actions with at-start / over-all / at-end)
+- Plan with concurrent actions and makespan minimization
+- Production temporal planners: OPTIC, <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>, POPF
+
+**When NOT to use it.**
+- Schedule-only problems (no action choices) — use pure CSP solvers
+- Durations depend on continuous numeric variables — use numeric temporal planners (<abbr title="Expressive Numeric Heuristic Search Planner">ENHSP</abbr>-T) or hybrid systems
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §17.2 — A Hybrid Temporal Planner
+- Fox & Long (2003) — *<abbr title="Planning Domain Definition Language">PDDL</abbr> 2.1: an extension to <abbr title="Planning Domain Definition Language">PDDL</abbr> for expressing temporal planning domains*, <abbr title="Journal of Artificial Intelligence Research">JAIR</abbr> 20
+- Benton, Coles & Coles (2012) — *Temporal planning with preferences and time-dependent continuous costs*, <abbr title="International Conference on Automated Planning and Scheduling">ICAPS</abbr> — OPTIC
+
+### 3. Applications
+
+#### Easy 1 — <abbr title="Simple Temporal Network">STN</abbr> for a 4-vehicle coordinated strike
+
+<span data-progress="module-7-easy-1">Encode <abbr title="Time on Target">TOT</abbr> windows; check consistency; find earliest strike time.</span>
+
+**Problem.** Four vehicles must arrive at a target within a <abbr title="Time on Target">TOT</abbr> window of [T, T+30 s]. Vehicle travel times: v1 = [180, 220] s, v2 = [240, 280] s, v3 = [200, 230] s, v4 = [220, 260] s, all from staging area. They depart from staging at times t1..t4 (controllable). Constraint: each must arrive in the <abbr title="Time on Target">TOT</abbr> window. Encode as <abbr title="Simple Temporal Network">STN</abbr> with events \{staging_start, depart_1..4, arrive_1..4, TOT_start, TOT_end\}. Check consistency; if consistent, find the earliest TOT_start time.
+
+<details>
+<summary>Outline</summary>
+
+1. Identify events: 1 staging_start, 4 depart_i, 4 arrive_i, 1 TOT_start, 1 TOT_end. Total = 11 events.
+2. Constraints: depart_i ≥ staging_start; arrive_i = depart_i + travel_i (with travel as a contingent range, but here treat as controllable); TOT_end - TOT_start = 30; for each i, TOT_start ≤ arrive_i ≤ TOT_end.
+3. Add a constraint that TOT_start ≥ staging_start (<abbr title="Time on Target">TOT</abbr> can't start in the past).
+4. Encode as a list of (i, j, l, u) tuples; run Floyd-Warshall by hand on a small subset; verify no negative cycles.
+5. Read off the tightest bound on TOT_start - staging_start; that's the earliest <abbr title="Time on Target">TOT</abbr>.
+
+</details>
+
+#### Intermediate 1 — Implement Floyd-Warshall <abbr title="Simple Temporal Network">STN</abbr> consistency
+
+<span data-progress="module-7-intermediate-1">Code <abbr title="Simple Temporal Network">STN</abbr> consistency and benchmark.</span>
+
+**Problem.** Implement Floyd-Warshall for <abbr title="Simple Temporal Network">STN</abbr> consistency in Python (use NumPy for the matrix). Generate random STNs with n ∈ \{5, 10, 20, 30, 40, 50\} events and varying constraint density. For each (n, density) combination, generate 30 STNs; measure consistency rate and average runtime; plot runtime vs. n on a log-log scale; confirm cubic scaling.
+
+<details>
+<summary>Outline</summary>
+
+1. Set up the n×n distance matrix with +∞ off-diagonal and 0 on diagonal.
+2. Read constraints; populate d[i][j] and d[j][i] = -l_ij and u_ij.
+3. Triple-loop Floyd-Warshall.
+4. Check diagonal for negative entries.
+5. Random <abbr title="Simple Temporal Network">STN</abbr> generator: sample n events, then sample density × n × (n-1) / 2 random constraints with `l ∈ [-10, 0]` and `u ∈ [0, 10]`.
+6. Run 30 instances per (n, density); time each; plot.
+7. Verify slope ≈ 3 on log-log axes.
+
+</details>
+
+#### Intermediate 2 — <abbr title="Planning Domain Definition Language">PDDL</abbr> 2.1 logistics with durative actions
+
+<span data-progress="module-7-intermediate-2">Model concurrent durative actions; compare to sequential.</span>
+
+**Problem.** Model a 3-phase logistics operation in <abbr title="Planning Domain Definition Language">PDDL</abbr> 2.1: load (duration 10), transit (duration 60), deliver (duration 5). Two vehicles can operate concurrently. Solve with OPTIC (or another temporal planner). Compare two encodings: (a) actions forced to be sequential (one vehicle at a time), (b) actions allowed to overlap on different vehicles. Report makespan reduction.
+
+<details>
+<summary>Outline</summary>
+
+1. Install OPTIC (`docker pull aiplan4eu/optic` is common).
+2. Write the domain: types `vehicle`, `cargo`, `location`; durative actions `load`, `transit`, `deliver`.
+3. Encoding (a): add a `vehicle_busy` predicate that all actions require and consume.
+4. Encoding (b): remove the `vehicle_busy` global lock; instead require vehicle-specific `(free ?v)` for each action.
+5. Solve both with OPTIC; record makespan.
+6. Verify the concurrent plan respects per-vehicle constraints.
+
+</details>
+
+#### Hard 1 — <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> dynamic controllability checker
+
+<span data-progress="module-7-hard-1">Implement <abbr title="Dynamic Controllability (STNU property)">DC</abbr> checking; validate on small instances.</span>
+
+**Problem.** Implement the <abbr title="Dynamic Controllability (STNU property)">DC</abbr> checking algorithm (Morris 2014, O(n^3) variant) for STNUs in Python. Test on 20 random STNUs (n = 5..15 events, mix of controllable and contingent links). Validate by exhaustive checking on small (n ≤ 6) instances: enumerate all extreme corner cases of contingent durations and check whether a schedule exists.
+
+<details>
+<summary>Outline</summary>
+
+1. Read the Morris (2014) paper carefully; the reduction rules are the heart of the algorithm.
+2. Implement the four reduction rules: lower-case, upper-case, no-case, label-removal.
+3. Iteratively apply rules until fixpoint; detect any negative cycle.
+4. Random <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> generator: 20%–30% of links contingent.
+5. Validation on small n: enumerate 2^k corner cases (k = number of contingent links); for each corner, check <abbr title="Simple Temporal Network">STN</abbr> consistency; if any corner is inconsistent, <abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> is not <abbr title="Dynamic Controllability (STNU property)">DC</abbr>.
+6. Compare your <abbr title="Dynamic Controllability (STNU property)">DC</abbr> verdict to the exhaustive verdict on 50 small STNUs; should match 100%.
+7. Benchmark runtime on larger STNUs (n = 20–50).
+
+</details>
+
+**Q3 Capstone:** Multi-step autonomous mission execution system:
+- **Task decomposition:** <abbr title="Hierarchical Task Network">HTN</abbr> planner (PyHOP) decomposes mission into ordered primitive tasks
+- **Temporal layer:** Encode task durations and <abbr title="Time on Target">TOT</abbr> constraints as <abbr title="Simple Temporal Network">STN</abbr>; check feasibility; dispatch tasks per dynamic controllability strategy
+- **Execution engine:** <abbr title="Refinement Acting Engine (APL)">RAE</abbr> handles runtime task failures; <abbr title="Behavior Tree">BT</abbr> layer (from Q2) executes leaf actions reactively
+- **Nondeterministic recovery:** AO* generates contingent sub-plans for tasks with known failure modes
+- Evaluate on 20 scenarios: mission completion rate, deadline satisfaction rate, replanning count, makespan
+
+---
+
+## Quarter 4 (Weeks 40–52): Robotics, Motion Planning & Emerging Topics
+
+**Capstone Q4 (Year Capstone):** Full <abbr title="Task and Motion Planning">TAMP</abbr> system for a ground robot: <abbr title="Natural Language">NL</abbr> mission input → <abbr title="Large Language Model">LLM</abbr> → <abbr title="Planning Domain Definition Language">PDDL</abbr> → <abbr title="Hierarchical Task Network">HTN</abbr> task planner → motion planner → <abbr title="Behavior Tree">BT</abbr> executor. Integrates everything from Q1–Q3.
+
+</div>

@@ -1,0 +1,365 @@
+---
+title: "Module 2 — Hierarchical Task Networks"
+description: "TFD, PFD, reactive HTN execution, learning HTN methods."
+---
+
+<div data-module="module-2">
+
+*<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> Ch 5–7 · <abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> §11.4*
+
+### 1. Introduction
+
+#### What problems does this module solve?
+
+Classical planning is *blind to domain structure*. It treats every problem as a flat search over states, even when an expert could tell you "to deliver a package, you (1) load it, (2) drive there, (3) unload it." That hierarchy is real procedural knowledge that classical planners cannot use. **Hierarchical Task Networks (HTNs)** are the planning paradigm that lets you encode that procedural knowledge directly, in the form of *methods* that decompose abstract tasks into simpler ones.
+
+HTNs solve problems where:
+- A human expert can describe the task as a hierarchy of "to do X, do Y then Z" rules
+- The state space is large but the *procedural* space is small (you have 10 high-level tasks, each with 2–3 method variants)
+- You want plans that follow operator-doctrine (e.g. <abbr title="Operations Order">OPORD</abbr> phasing) rather than whatever the optimal raw-<abbr title="Planning Domain Definition Language">PDDL</abbr> plan happens to be
+- Plan length is huge by classical standards but tiny when expressed hierarchically
+
+Real defense problems that fit:
+- **Mission planning under doctrine** — `execute-mission` → `phase-1-approach` + `phase-2-engage` + `phase-3-extract`, each with multiple method variants
+- **Maintenance workflows** — `service-vehicle` → `inspect` + `repair-faults` + `verify`, with method choice based on detected faults
+- **Supply chain coordination** — multi-step logistics workflows where the structure is dictated by SOP
+- **Patrol behavior** — `patrol-sector` → `navigate-to-sector` + `sweep-sector` + `report`
+
+#### How the methods are organized
+
+```
+HTN Planning
+├── Decomposition algorithms (offline planning)
+│   ├── Total-order Forward Decomposition (TFD) — SHOP, SHOP2, PyHOP
+│   └── Partial-order Forward Decomposition (PFD) — more expressive, harder search
+├── Online HTN acting (interleaved with execution)
+│   └── Reactive HTN actor — decompose top of stack, execute, observe, recur
+└── Learning HTN methods
+    ├── From demonstrations (LIHTN, HTN-MAKER) — annotated traces → methods
+    └── From plans (HTN-LEARN family) — flat plans → hierarchical methods
+```
+
+Each method targets a different concern:
+- **<abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>** is the workhorse — fast, easy to debug, gives totally-ordered plans suitable for direct execution. Use 90% of the time.
+- **<abbr title="Partial-order Forward Decomposition (HTN algorithm)">PFD</abbr>** matters when subtask order is genuinely flexible (e.g. concurrent subtasks).
+- **Online <abbr title="Hierarchical Task Network">HTN</abbr> acting** matters when method execution can fail and the actor must replan a subtree without restarting.
+- **<abbr title="Hierarchical Task Network">HTN</abbr> method learning** matters when you have many recorded operator missions and want to bootstrap methods from them.
+
+#### Nomenclature
+
+| Term | Meaning |
+|---|---|
+| Task | A unit of work — primitive (executable) or compound (must be decomposed) |
+| Method | A decomposition rule: "to accomplish compound task T (with preconditions P), perform subtasks `s_1, …, s_k`" |
+| Task network | A set of tasks plus ordering constraints |
+| Decomposition | Replacing a compound task with its method's subtasks |
+| Primitive action | A leaf task that maps directly to an executable command |
+| Refinement | Synonym for decomposition (<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr>'s preferred term, used heavily in Module 6) |
+| <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> | Hierarchical extension of <abbr title="Planning Domain Definition Language">PDDL</abbr> — adds `:method`, `:task` declarations |
+| SHOP / SHOP2 / PyHOP | Concrete TO-<abbr title="Hierarchical Task Network">HTN</abbr> planner implementations |
+
+#### Math prerequisites
+- Tree/graph traversal
+- Recursive algorithms (<abbr title="Hierarchical Task Network">HTN</abbr> decomposition is naturally recursive)
+- For <abbr title="Partial-order Forward Decomposition (HTN algorithm)">PFD</abbr>: topological sort and partial-order reasoning (from Module 1's <abbr title="Partial-Order Planning">POP</abbr>)
+- Familiarity with <abbr title="Planning Domain Definition Language">PDDL</abbr> from Module 1
+
+#### Complexity
+- TO-<abbr title="Hierarchical Task Network">HTN</abbr> planning is *undecidable* in general (can encode Turing machines via recursive methods)
+- Decidable when the decomposition tree depth is bounded
+- In practice <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> planners are fast because methods *prune* search aggressively
+
+### 2. Methods
+
+#### Method: Total-order Forward Decomposition (<abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>)
+
+**What it solves.** Produces a totally-ordered plan from a hierarchical domain — the standard offline <abbr title="Hierarchical Task Network">HTN</abbr> planning algorithm used by SHOP, SHOP2, and PyHOP.
+
+**Description.** Maintain a *task list* (the current task network) and a *state*. Process tasks left-to-right. If the first task is primitive and applicable, execute it (simulate progression), prepend it to the plan, and recurse on the remainder. If the first task is compound, try each applicable method in order; for each, replace the compound task with its subtasks (prepended to the rest of the list) and recurse. Backtrack on failure. The "totally ordered" name comes from the fact that subtasks of a method appear sequentially in the task list — there's no concurrency.
+
+**Pseudocode.**
+```
+function TFD(s, tn, D):
+    // s: state; tn: ordered task list; D: domain (operators + methods)
+    if tn = []: return []
+    t ← FIRST(tn)
+    rest ← REST(tn)
+    if t is primitive:
+        if APPLICABLE(t, s):
+            s' ← PROGRESS(s, t)
+            sub ← TFD(s', rest, D)
+            if sub ≠ FAILURE: return [t] ++ sub
+        return FAILURE
+    else:  // compound task
+        for each method m in METHODS-FOR(t, D):
+            if PRECOND(m) ⊆ s:
+                new_tn ← SUBTASKS(m) ++ rest    // prepend subtasks
+                sub ← TFD(s, new_tn, D)
+                if sub ≠ FAILURE: return sub
+        return FAILURE
+```
+
+**Soundness.** Every plan <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> returns is a valid linearization of a decomposition tree: each primitive is applicable when reached, and the tree's leaves are exactly the plan. Completeness is conditional on a method-ordering heuristic (and method recursion termination).
+
+**When to use it.**
+- Domain naturally decomposes into a hierarchy your team can articulate
+- Plans need to follow doctrine / SOP rather than be optimal raw-action sequences
+- You can afford to author methods (one-time cost, then reusable)
+- Fast satisficing planning is more important than optimality
+
+**When NOT to use it.**
+- No natural hierarchy exists — use classical planning (Module 1)
+- You need genuinely *concurrent* subtasks → use <abbr title="Partial-order Forward Decomposition (HTN algorithm)">PFD</abbr> or Module 7 temporal planning
+- Methods would interact in complex ways → consider <abbr title="Refinement Acting Engine (APL)">RAE</abbr> (Module 6) for online refinement
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §5.1 — Totally Ordered Tasks
+- Nau et al. (2003) — *SHOP2: An <abbr title="Hierarchical Task Network">HTN</abbr> planning system*, <abbr title="Journal of Artificial Intelligence Research">JAIR</abbr> 20
+- PyHOP — Python reference implementation (github.com/dananau/pyhop)
+- Erol, Hendler & Nau (1994) — *Semantics for hierarchical task-network planning*
+
+#### Method: Partial-order Forward Decomposition (<abbr title="Partial-order Forward Decomposition (HTN algorithm)">PFD</abbr>)
+
+**What it solves.** Plans where subtask ordering can be partial — i.e. some subtasks can be executed in any order or concurrently. <abbr title="Partial-order Forward Decomposition (HTN algorithm)">PFD</abbr> produces a partially-ordered plan, similar in spirit to Module 1's <abbr title="Partial-Order Planning">POP</abbr> but applied at the <abbr title="Hierarchical Task Network">HTN</abbr> level.
+
+**Description.** Maintain a *set* of tasks (not an ordered list) with explicit ordering constraints. At each step, pick a task with no unsatisfied predecessors. If it's primitive, execute it; if compound, choose a method and replace the task with its subtasks while preserving ordering constraints. Backtrack on failure.
+
+**Pseudocode.**
+```
+function PFD(s, U, D):
+    // U: set of tasks with partial-order constraints
+    if U = ∅: return ∅
+    // Try a primitive task with no predecessors
+    primitive_ready ← {t ∈ U : t primitive, no predecessors-in U}
+    for each t in primitive_ready:
+        if APPLICABLE(t, s):
+            sub ← PFD(PROGRESS(s, t), U \ {t}, D)
+            if sub ≠ FAILURE: return {t} ∪ sub
+    // Otherwise pick a compound task with no predecessors
+    c ← CHOOSE({t ∈ U : t compound, no predecessors-in U})
+    if c = NONE: return FAILURE
+    for each method m in METHODS-FOR(c, D):
+        if PRECOND(m) ⊆ s:
+            U' ← (U \ {c}) ∪ SUBTASKS(m)   // preserve subtask orderings
+            sub ← PFD(s, U', D)
+            if sub ≠ FAILURE: return sub
+    return FAILURE
+```
+
+**When to use it.**
+- Subtasks within a method are genuinely independent (e.g. `load-cargo` and `refuel` can happen in any order)
+- You need to combine <abbr title="Hierarchical Task Network">HTN</abbr> with temporal constraints (Module 7) — partial order is required for concurrency
+- Multi-actor settings where different actors execute different subtasks in parallel
+
+**When NOT to use it.**
+- Subtasks are inherently sequential — <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> is simpler and faster
+- Plan stability matters more than concurrency — <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> plans are more predictable
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §5.2 — Partially Ordered Tasks
+- Erol, Hendler & Nau (1996) — *Complexity results for <abbr title="Hierarchical Task Network">HTN</abbr> planning*, <abbr title="Artificial Intelligence Journal (Elsevier)">AIJ</abbr> 18
+- Bercher, Alford & Höller (2019) — *A survey on hierarchical planning*, IJCAI
+
+#### Method: Reactive <abbr title="Hierarchical Task Network">HTN</abbr> Actor (online execution)
+
+**What it solves.** Closes the loop between planning and acting. The actor decomposes the top of the task stack, executes the resulting primitive, observes the new state, and continues — replanning a subtree if a method fails or a precondition becomes unsatisfied.
+
+**Description.** Maintain a *task stack*. Each tick: look at the top task; if primitive and applicable, execute it on the real environment and observe the result; if it failed, replan from this point; if compound, select an applicable method and push its subtasks onto the stack. The advantage over <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>-then-execute is that the actor responds to runtime observations rather than blindly executing a stale plan.
+
+**Pseudocode.**
+```
+function HTN-ACTOR(initial_task, D, sensor):
+    stack ← [initial_task]
+    plan_trace ← []
+    while stack ≠ ∅:
+        t ← TOP(stack)
+        s_obs ← sensor.observe()
+        if t is primitive:
+            if APPLICABLE(t, s_obs):
+                EXECUTE(t)
+                plan_trace ← plan_trace ++ [t]
+                POP(stack)
+            else:
+                // primitive no longer applicable; replan from t
+                HANDLE-FAILURE(stack, s_obs, D)
+        else:  // compound task
+            m ← SELECT-APPLICABLE-METHOD(t, s_obs, D)
+            if m = NONE:
+                HANDLE-FAILURE(stack, s_obs, D)
+            else:
+                POP(stack)
+                PUSH-EACH(stack, SUBTASKS(m))      // reverse-order so head goes on top
+    return plan_trace
+```
+
+**When to use it.**
+- Environment is dynamic — methods can fail at runtime
+- You want to interleave planning and execution rather than commit upfront
+- Production execution managers (this is closest to what <abbr title="Behavior Tree">BT</abbr>-based systems do, with extra structure — see Module 4A)
+
+**When NOT to use it.**
+- Environment is fully predictable and offline planning is acceptable — <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> is simpler
+- You need *guaranteed* plan correctness before execution — use <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> + verification
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §6.1 — Reactive <abbr title="Hierarchical Task Network">HTN</abbr> Acting
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §6.2 — Acting with an Online <abbr title="Hierarchical Task Network">HTN</abbr> Planner
+- Nau et al. — SHOP2's "interleaved planning and execution" mode
+
+#### Method: Learning <abbr title="Hierarchical Task Network">HTN</abbr> Methods from Demonstration (LIHTN)
+
+**What it solves.** Given a set of annotated demonstrations — pairs of (high-level goal, observed action sequence) — induce a set of <abbr title="Hierarchical Task Network">HTN</abbr> methods that explain the demonstrations. Useful when you have many recorded missions and want to extract reusable methods automatically.
+
+**Description.** For each demonstration, chunk the action sequence into sub-sequences keyed to sub-goals (provided by the annotation). For each chunk, hypothesize a method: head = the chunk's sub-goal task, preconditions = the state atoms that held before the chunk, subtasks = the chunk's actions (or sub-sub-goals if a sub-annotation exists). Generalize across demonstrations: lift constants to variables, merge methods that differ only in object identities, prune contradictory methods.
+
+**Pseudocode (sketch).**
+```
+function LIHTN(demonstrations):
+    // demonstrations: list of (root_goal, annotated_action_sequence)
+    // annotation: tree of (sub_goal, [actions or sub_trees]) nodes
+    method_candidates ← {}
+    for each (G, tree) in demonstrations:
+        for each node (sub_goal, children) in tree:
+            actions ← FLATTEN(children)
+            s_before ← state_at_start_of(actions)
+            m ← Method(
+                  head=sub_goal,
+                  precond=relevant-atoms-of(s_before),
+                  subtasks=[child.sub_goal if compound else child.action
+                            for child in children]
+                )
+            method_candidates.add(m)
+    // Lift: replace constants with variables; merge syntactically equivalent methods
+    return LIFT-AND-MERGE(method_candidates)
+```
+
+**When to use it.**
+- You have ≥ ~30 annotated demonstrations covering the methods you want to learn
+- You want to bootstrap a domain quickly rather than authoring methods by hand
+- The set of sub-goals is known in advance (annotation requires them)
+
+**When NOT to use it.**
+- No demonstrations available, or unannotated — use <abbr title="Action-Relation Modelling System (action-schema learner)">ARMS</abbr>/<abbr title="Learning Object-Centered Models (action-schema learner)">LOCM</abbr> (Module 1) for flat action models
+- High-stakes applications where method correctness must be proven — learned methods need validation
+
+**See also.**
+- <abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr> §7.1 — Learning Methods from Examples
+- Hogg, Muñoz-Avila & Kuter (2008) — *<abbr title="Hierarchical Task Network">HTN</abbr>-MAKER*, <abbr title="Association for the Advancement of Artificial Intelligence (conference and publisher)">AAAI</abbr>
+- Zhuo, Hu, Lin et al. (2009) — *Learning <abbr title="Hierarchical Task Network">HTN</abbr> method preconditions* — refines preconditions further
+
+### 3. Applications
+
+#### Easy 1 — Write PyHOP methods for a 4-location convoy and trace <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>
+
+<span data-progress="module-2-easy-1">Author a small <abbr title="Hierarchical Task Network">HTN</abbr> domain and run <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> by hand.</span>
+
+**Problem.** Model a 4-location convoy with three transport modes: `drive(A, B)`, `fly(A, B)`, `wait-for-clearance(B)` (a precondition-clearing primitive). The compound task is `get-to(dest)`. Author two methods for `get-to`: (1) `drive-directly(dest)` — requires road clear; (2) `fly-then-drive(staging, dest)` — requires fuel available; fly to staging, then drive. Use PyHOP. Trace <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> by hand on a 2-hop mission `get-to(C)` when the road from start to C is blocked but a staging area B is available. Verify your trace by running PyHOP and comparing.
+
+<details>
+<summary>Outline</summary>
+
+1. Install PyHOP (`pip install pyhop3` or clone github.com/dananau/pyhop).
+2. Define the domain state as a dict: `{ 'location': 'A', 'road_clear': {('A','B'): True, ...}, 'fuel': 100 }`.
+3. Implement the three primitive operators as Python functions returning new state or `False` if inapplicable.
+4. Implement the two methods for `get-to` as Python functions returning a task list or `False`.
+5. By hand: starting from initial state, simulate <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> on `get-to('C')`. First try `drive-directly('C')` — fails (road blocked). Then try `fly-then-drive(staging='B', dest='C')` — succeeds, produces task list `[fly(A,B), drive(B,C)]`. Both primitives are applicable; record the plan.
+6. Run `pyhop.plan(state, [('get-to', 'C')], operators, methods)`; compare its output to your hand trace.
+7. Note PyHOP's plan format and how it differs from <abbr title="Planning Domain Definition Language">PDDL</abbr>'s plan format.
+
+</details>
+
+#### Easy 2 — Model a <abbr title="Unmanned Aerial Vehicle">UAV</abbr> mission in <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> and verify acyclic decomposition
+
+<span data-progress="module-2-easy-2">Write a small <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> file and confirm its decomposition graph is acyclic.</span>
+
+**Problem.** Encode a <abbr title="Unmanned Aerial Vehicle">UAV</abbr> mission with three compound tasks (`execute-mission`, `patrol-sector`, `return-to-base`) and three primitive actions (`take-off`, `fly-to`, `land`). Each compound task should have one or two methods. Write the domain in <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> (<abbr title="Hierarchical Task Network">HTN</abbr> extension of <abbr title="Planning Domain Definition Language">PDDL</abbr>). Construct the decomposition graph (nodes = tasks, edges = "appears in subtasks of"); verify it's a <abbr title="Directed Acyclic Graph">DAG</abbr> (no cycles). Write a problem file and solve it with PANDA or another <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> planner.
+
+<details>
+<summary>Outline</summary>
+
+1. <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> is <abbr title="Hierarchical Task Network">HTN</abbr>'s standard syntax; reference syntax: github.com/panda-planner-dev/ipc2020-domains.
+2. Define `:types`, `:predicates`, `:tasks` (compound), and `:methods`; primitives go in `:action` as usual.
+3. `execute-mission` decomposes into `take-off`, `patrol-sector`, `return-to-base`. `patrol-sector` decomposes into a sequence of `fly-to`. `return-to-base` decomposes into `fly-to(base)`, `land`.
+4. Construct the graph: vertices = `{execute-mission, patrol-sector, return-to-base, take-off, fly-to, land}`; directed edge `A → B` iff B appears in some method of A. Verify topological sort exists.
+5. Write a problem file with initial state (`at base`, fuel full) and a top-level task list `[(execute-mission)]`.
+6. Install PANDA or use Online <abbr title="Hierarchical Domain Definition Language (HTN extension of PDDL)">HDDL</abbr> planner; solve and inspect the plan.
+
+</details>
+
+#### Intermediate 1 — Implement <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> in Python and compare to forward A*
+
+<span data-progress="module-2-intermediate-1">Implement <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> from scratch, compare with Module 1's planner.</span>
+
+**Problem.** Implement <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> in Python (no external library) for a logistics-style domain (truck, packages, locations). Generate 20 random instances of varying size; solve each with both your <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> and your Module 1 forward A* planner. Compare plan length, solve time, and the number of method-decomposition vs. action-application steps. Plot the comparison. Discuss when <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> wins, when A* wins, and why.
+
+<details>
+<summary>Outline</summary>
+
+1. Reuse your Module 1 state representation (frozenset of atoms).
+2. Encode the logistics domain twice: once as a flat <abbr title="Planning Domain Definition Language">PDDL</abbr>-style domain (for A*); once as an <abbr title="Hierarchical Task Network">HTN</abbr> with `deliver`, `bring-to`, `move` methods (for <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>).
+3. Implement <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> recursively; use a depth limit to avoid runaway recursion on misordered methods.
+4. Implement instance generator: `gen_instance(n_locs, n_packages)` produces a random initial state and goal.
+5. For each instance, run both planners with a 30s timeout; record plan length, time, and method/action counts.
+6. Plot: x = instance size; y = solve time, separate lines for <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> and A*. Plot plan length ratio (<abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr>/A*).
+7. Discussion: <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> should be faster because methods prune search; plans may be longer because they follow doctrine rather than optimizing.
+
+</details>
+
+#### Intermediate 2 — PyHOP domain for a multi-phase military operation (<abbr title="Operations Order">OPORD</abbr>)
+
+<span data-progress="module-2-intermediate-2">Build a realistic, multi-phase <abbr title="Hierarchical Task Network">HTN</abbr> domain following operator doctrine.</span>
+
+**Problem.** Encode a 4-phase <abbr title="Operations Order">OPORD</abbr> as an <abbr title="Hierarchical Task Network">HTN</abbr>: `(execute-OPORD)` → `(phase-1-staging)` + `(phase-2-movement-to-contact)` + `(phase-3-objective)` + `(phase-4-consolidation)`. Each phase has 2–3 method variants depending on force composition (mechanized vs. light infantry vs. mixed). Test on 10 scenarios with varying force compositions; record which methods get chosen and report plan length.
+
+<details>
+<summary>Outline</summary>
+
+1. Define state variables: `force_composition`, `terrain`, `enemy_intel`, `phase_complete` flags.
+2. Define top-level task `execute-OPORD` with one method that calls the four phase tasks in order.
+3. For each phase, write 2–3 methods keyed off force composition. E.g., `phase-2-movement-to-contact` has methods `mechanized-advance`, `light-infantry-flank`, `mixed-overwatch-bound`.
+4. Primitives: `move(unit, from, to)`, `report(status)`, `consolidate(unit, loc)`, etc.
+5. Generate 10 scenarios varying force composition and terrain.
+6. Run PyHOP; record which methods were chosen for each scenario and the resulting plan length.
+7. Discuss how doctrine baked into methods produces plans that match operator expectations.
+
+</details>
+
+#### Hard 1 — Online <abbr title="Hierarchical Task Network">HTN</abbr> execution with method-failure handling
+
+<span data-progress="module-2-hard-1">Implement reactive <abbr title="Hierarchical Task Network">HTN</abbr> acting; inject failures; measure recovery.</span>
+
+**Problem.** Implement the reactive <abbr title="Hierarchical Task Network">HTN</abbr> actor (pseudocode 2.3 above) for a simulated convoy mission. Build a simulator that injects route-blocked events at random intervals. The actor must detect method failure and replan the affected subtree without restarting. Run 50 trials; measure mission completion rate, average replan count per mission, and total wall-clock time.
+
+<details>
+<summary>Outline</summary>
+
+1. Build a simulator that models convoy state and randomly blocks roads with probability p per tick.
+2. Implement the task stack and tick loop per pseudocode 2.3.
+3. On `APPLICABLE(t, s_obs)` returning false for a primitive, mark the *method* that introduced t as failed; pop back up to the compound task and try the next method.
+4. Implement `HANDLE-FAILURE`: walk back up the stack to the most recent compound task; try its next applicable method.
+5. Run 50 trials, each with random initial state and random failures. Record success/failure and replan count per trial.
+6. Plot replan count distribution; compute mean and 90th-percentile completion time.
+7. Compare with a baseline that simply re-runs <abbr title="Total-order Forward Decomposition (HTN algorithm)">TFD</abbr> from scratch on every failure — the reactive actor should win on both wall-clock and replan count.
+
+</details>
+
+#### Hard 2 — LIHTN-style method learning from demonstrations
+
+<span data-progress="module-2-hard-2">Learn <abbr title="Hierarchical Task Network">HTN</abbr> methods from annotated traces and evaluate on held-out problems.</span>
+
+**Problem.** Generate 30 annotated mission traces from a hand-authored <abbr title="Hierarchical Task Network">HTN</abbr> domain (each trace = sequence of primitives plus a tree of sub-goal annotations). Implement simplified LIHTN to induce methods from the traces. Evaluate the learned domain on 10 held-out problems; compare solve rate and plan length against the ground-truth domain.
+
+<details>
+<summary>Outline</summary>
+
+1. Author a ground-truth <abbr title="Hierarchical Task Network">HTN</abbr> domain in PyHOP; solve 30 random problems; record traces *with* sub-goal annotations.
+2. Implement LIHTN: for each trace, walk the annotation tree; for each node create a method with head = sub-goal, subtasks = annotated children, preconditions = state atoms that held before the chunk.
+3. Lift methods: replace specific constants with variables; merge methods that are syntactically equivalent after lifting.
+4. Build a new PyHOP-compatible domain from the learned methods.
+5. Solve 10 held-out problems with the learned domain; record solve rate and plan length.
+6. Compare against the ground-truth domain solving the same problems.
+7. Discuss failure modes: methods overfit to specific argument patterns, preconditions too restrictive, etc.
+
+</details>
+
+</div>

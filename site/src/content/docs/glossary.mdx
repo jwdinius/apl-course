@@ -1,0 +1,119 @@
+---
+title: "Glossary"
+description: "Acronyms and foundational planning terms used throughout the course."
+---
+
+## Foundational concepts
+
+These terms are introduced in Module 0 (Course Foundations) and used in every later module. The Acronyms table follows below.
+
+**Atom (ground atom).** A predicate symbol applied to ground (constant) arguments — for example `at(truck, depot)`. The atomic unit of state in classical planning.
+
+**Predicate.** A relation symbol with a fixed arity — e.g. `at(?x, ?l)` is a binary predicate. Instantiating with constants produces an atom.
+
+**Fluent.** An atom whose truth value can change over time. In <abbr title="Planning Domain Definition Language">PDDL</abbr>, anything declared in the `:predicates` section is a fluent. Atoms that never change (e.g. `road(A, B)`) are *static*.
+
+**State.** The set of atoms that hold at a given moment. The closed-world assumption means any atom not in the state is false.
+
+**Ground (verb / adjective).** To "ground" an action schema is to instantiate its parameters with constants. A *ground action* has no free variables.
+
+**Action schema.** A lifted operator with parameters and a precondition / add / delete triple: `<name(params), precond, add, del>`. Grounding produces concrete actions.
+
+**Plan.** A finite sequence of ground actions (or a partial order, in plan-space planning) intended to transform an initial state into a goal-satisfying state.
+
+**Goal.** A set of atoms (or a logical formula over atoms) that must hold at termination.
+
+**Domain.** The static description: types, predicates, and action schemas. The same domain admits many problems.
+
+**Problem (instance).** A domain plus an initial state plus a goal — the unit a planner solves.
+
+**Heuristic.** A function `h : S -> reals` estimating cost-to-go from a state to the goal. *Admissible* iff `h(s) <= h*(s)` everywhere; *consistent* iff `h(s) <= c(s, a, s') + h(s')` along every transition.
+
+**Trajectory / trace.** A sequence `(s0, a0, s1, a1, ..., sn)` of alternating states and actions — typically the unit of observation for learning methods.
+
+**Episode.** In <abbr title="Reinforcement Learning">RL</abbr>, a trajectory that ends at a terminal state. Many algorithms accumulate experience over many episodes.
+
+**Policy.** A function pi : S -> A (deterministic) or pi : S × A -> [0,1] (stochastic) that prescribes an action for each state.
+
+**Value function.** `V_pi(s)` is the expected cumulative discounted reward from `s` under policy `pi`. `V*(s) = max over pi of V_pi(s)`.
+
+
+## Acronyms
+
+Hover any acronym in the body of a module page to see the same definition as a tooltip.
+
+| Acronym | Meaning |
+|---|---|
+| `AAAI` | Association for the Advancement of Artificial Intelligence (conference and publisher) |
+| `AIJ` | Artificial Intelligence Journal (Elsevier) |
+| `AIMA` | Artificial Intelligence: A Modern Approach (Russell & Norvig, 4th ed.) |
+| `API` | Application Programming Interface |
+| `APL` | Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024) |
+| `ARMS` | Action-Relation Modelling System (action-schema learner) |
+| `BDD` | Binary Decision Diagram |
+| `BFS` | Breadth-First Search |
+| `BT` | Behavior Tree |
+| `C2` | Command and Control |
+| `CSV` | Comma-Separated Values |
+| `DAG` | Directed Acyclic Graph |
+| `DBN` | Dynamic Bayesian Network |
+| `DC` | Dynamic Controllability (<abbr title="Simple Temporal Network with Uncertainty">STNU</abbr> property) |
+| `DFS` | Depth-First Search |
+| `DOF` | Degrees of Freedom |
+| `DOT` | Graphviz <abbr title="Graphviz DOT graph description language">DOT</abbr> graph description language |
+| `DP` | Dynamic Programming |
+| `DQN` | Deep Q-Network |
+| `ENHSP` | Expressive Numeric Heuristic Search Planner |
+| `EOD` | Explosive Ordnance Disposal |
+| `EW` | Electronic Warfare |
+| `EXPTIME` | Exponential Time (complexity class) |
+| `FF` | Fast-Forward planner (Hoffmann & Nebel, 2001) |
+| `FOB` | Forward Operating Base |
+| `FSM` | Finite-State Machine |
+| `GPS` | Global Positioning System |
+| `HDDL` | Hierarchical Domain Definition Language (<abbr title="Hierarchical Task Network">HTN</abbr> extension of <abbr title="Planning Domain Definition Language">PDDL</abbr>) |
+| `HTN` | Hierarchical Task Network |
+| `ICAPS` | International Conference on Automated Planning and Scheduling |
+| `IK` | Inverse Kinematics |
+| `IPC` | International Planning Competition |
+| `ISR` | Intelligence, Surveillance, and Reconnaissance |
+| `JAIR` | Journal of Artificial Intelligence Research |
+| `KER` | Knowledge Engineering Review (Cambridge) |
+| `LLM` | Large Language Model |
+| `LOCM` | Learning Object-Centered Models (action-schema learner) |
+| `LP` | Linear Programming |
+| `MCTS` | Monte Carlo Tree Search |
+| `MDP` | Markov Decision Process |
+| `MSE` | Mean Squared Error |
+| `NL` | Natural Language |
+| `NP` | Nondeterministic Polynomial-time (complexity class) |
+| `OPORD` | Operations Order |
+| `PDDL` | Planning Domain Definition Language |
+| `PEAS` | Performance, Environment, Actuators, Sensors (<abbr title="Artificial Intelligence: A Modern Approach (Russell &amp; Norvig, 4th ed.)">AIMA</abbr> agent-design framework) |
+| `PFD` | Partial-order Forward Decomposition (<abbr title="Hierarchical Task Network">HTN</abbr> algorithm) |
+| `POMCP` | Partially Observable Monte Carlo Planning |
+| `POMDP` | Partially Observable Markov Decision Process |
+| `POP` | Partial-Order Planning |
+| `PPO` | Proximal Policy Optimization |
+| `PRM` | Probabilistic Roadmap (motion planner) |
+| `PSPACE` | Polynomial Space (complexity class) |
+| `RAE` | Refinement Acting Engine (<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr>) |
+| `RL` | Reinforcement Learning |
+| `ROS` | Robot Operating System |
+| `ROS2` | Robot Operating System 2 |
+| `RRT` | Rapidly-exploring Random Tree (motion planner) |
+| `SARSA` | State-Action-Reward-State-Action — on-policy <abbr title="Temporal Difference (RL update class)">TD</abbr> control |
+| `SSC` | Systems Science and Cybernetics (IEEE Transactions on) |
+| `STN` | Simple Temporal Network |
+| `STNU` | Simple Temporal Network with Uncertainty |
+| `STRIPS` | Stanford Research Institute Problem Solver (the original action representation) |
+| `TAMP` | Task and Motion Planning |
+| `TD` | Temporal Difference (<abbr title="Reinforcement Learning">RL</abbr> update class) |
+| `TFD` | Total-order Forward Decomposition (<abbr title="Hierarchical Task Network">HTN</abbr> algorithm) |
+| `TOT` | Time on Target |
+| `UAV` | Unmanned Aerial Vehicle |
+| `UCB1` | Upper Confidence Bound 1 (bandit policy) |
+| `UCT` | Upper Confidence bound for Trees (<abbr title="Monte Carlo Tree Search">MCTS</abbr> variant) |
+| `UGV` | Unmanned Ground Vehicle |
+| `UPOM` | <abbr title="Upper Confidence bound for Trees (MCTS variant)">UCT</abbr>-based Planner via Operational Models (<abbr title="Acting, Planning, and Learning (Ghallab, Nau, Traverso, 2024)">APL</abbr>) |
+| `hFF` | <abbr title="Fast-Forward planner (Hoffmann &amp; Nebel, 2001)">FF</abbr> heuristic — count of actions in the relaxed plan |
